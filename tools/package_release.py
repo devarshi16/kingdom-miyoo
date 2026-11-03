@@ -20,7 +20,7 @@ RUNTIME += ["importer/" + n for n in ("NativeImporter.exe", "Mono.Cecil.dll", "u
                                    "supported_build.json", "build-id.txt", "runtime.json")]
 RUNTIME += ["importer/licenses/" + n for n in ("Mono.Cecil-LICENSE", "Pillow-LICENSE", "UnityPy-LICENSE",
              "libogg-COPYING", "libvorbis-COPYING", "vgmstream-COPYING")]
-PLAYER = ["prepare_data.py", "setup_windows.bat", "setup.sh", "setup_gui.py", "README.md", "VERSION", "THIRD_PARTY_NOTICES.md", 
+PLAYER = ["prepare_data.py", "setup_windows.bat", "setup.sh", "setup_gui.py", "README.md", "docs/DEVELOPMENT.md", "docs/RELEASE-NOTES-1.1.0.md", "docs/media/README.md", "docs/media/first-launch.jpg", "docs/media/first-launch.gif", "docs/media/gameplay.gif", "VERSION", "THIRD_PARTY_NOTICES.md", 
           
           "docs/images/import-progress.png", 
           
