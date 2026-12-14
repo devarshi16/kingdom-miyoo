@@ -26,7 +26,7 @@ namespace UnityEngine
         public Vector2 velocity { get { return m_Velocity; } set { m_Velocity = value; } }
         public float angularVelocity { get { return m_AngularVelocity; } set { m_AngularVelocity = value; } }
         public bool isKinematic { get { return m_BodyType == 1; } set { m_BodyType = value ? 1 : 0; } }
-        public bool simulated { get { return m_Simulated; } set { m_Simulated = value; } }
+        public bool simulated { get { return m_Simulated; } set { if (m_Simulated == value) return; m_Simulated = value; KNL.Physics2DSystem.MarkStructureDirty(); } }
         public float mass { get { return m_Mass; } set { m_Mass = Mathf.Max(1e-4f, value); } }
         public float drag { get { return m_Drag; } set { m_Drag = value; } }
         public float angularDrag { get { return m_AngularDrag; } set { m_AngularDrag = value; } }
@@ -80,7 +80,7 @@ namespace UnityEngine
         internal KNL.Aabb m_CachedAabb;
         internal int m_AabbStamp = -1;
         public bool isTrigger { get { return m_IsTrigger; } set { m_IsTrigger = value; } }
-        public Vector2 offset { get { return m_Offset; } set { m_Offset = value; m_AabbStamp = -1; } }
+        public Vector2 offset { get { return m_Offset; } set { m_Offset = value; m_AabbStamp = -1; KNL.Physics2DSystem.MarkStaticColliderMoved(); } }
         public PhysicsMaterial2D sharedMaterial { get { return m_Material; } set { m_Material = value; } }
         public Rigidbody2D attachedRigidbody
         {
@@ -124,7 +124,7 @@ namespace UnityEngine
     public sealed partial class BoxCollider2D
     {
         internal Vector2 m_Size = Vector2.one;
-        public Vector2 size { get { return m_Size; } set { m_Size = value; m_AabbStamp = -1; } }
+        public Vector2 size { get { return m_Size; } set { m_Size = value; m_AabbStamp = -1; KNL.Physics2DSystem.MarkStaticColliderMoved(); } }
         internal override void LocalPoints(List<Vector2> p)
         {
             var h = m_Size * 0.5f;
@@ -135,7 +135,7 @@ namespace UnityEngine
     public sealed partial class CircleCollider2D
     {
         internal float m_Radius = 0.5f;
-        public float radius { get { return m_Radius; } set { m_Radius = value; m_AabbStamp = -1; } }
+        public float radius { get { return m_Radius; } set { m_Radius = value; m_AabbStamp = -1; KNL.Physics2DSystem.MarkStaticColliderMoved(); } }
         internal override void LocalPoints(List<Vector2> p)
         {
             p.Add(m_Offset + new Vector2(-m_Radius, -m_Radius)); p.Add(m_Offset + new Vector2(m_Radius, -m_Radius));
@@ -148,16 +148,16 @@ namespace UnityEngine
         internal Vector2[][] m_WorldPaths;
         internal float[] m_WorldPathSigns;
         internal int m_WorldPathsStamp = -1;
-        public int pathCount { get { return m_Paths.Count; } set { while (m_Paths.Count < value) m_Paths.Add(new Vector2[0]); while (m_Paths.Count > value) m_Paths.RemoveAt(m_Paths.Count - 1); m_AabbStamp = -1; m_WorldPathsStamp = -1; } }
+        public int pathCount { get { return m_Paths.Count; } set { while (m_Paths.Count < value) m_Paths.Add(new Vector2[0]); while (m_Paths.Count > value) m_Paths.RemoveAt(m_Paths.Count - 1); m_AabbStamp = -1; m_WorldPathsStamp = -1; KNL.Physics2DSystem.MarkStaticColliderMoved(); } }
         public Vector2[] GetPath(int i) { return i < m_Paths.Count ? (Vector2[])m_Paths[i].Clone() : new Vector2[0]; }
-        public void SetPath(int i, Vector2[] pts) { pathCount = Mathf.Max(pathCount, i + 1); m_Paths[i] = (Vector2[])pts.Clone(); m_AabbStamp = -1; m_WorldPathsStamp = -1; }
+        public void SetPath(int i, Vector2[] pts) { pathCount = Mathf.Max(pathCount, i + 1); m_Paths[i] = (Vector2[])pts.Clone(); m_AabbStamp = -1; m_WorldPathsStamp = -1; KNL.Physics2DSystem.MarkStaticColliderMoved(); }
         public Vector2[] points { get { return GetPath(0); } set { SetPath(0, value); } }
         internal override void LocalPoints(List<Vector2> p) { foreach (var path in m_Paths) foreach (var v in path) p.Add(v + m_Offset); }
     }
     public sealed partial class EdgeCollider2D
     {
         internal Vector2[] m_Points = { new Vector2(-0.5f, 0), new Vector2(0.5f, 0) };
-        public Vector2[] points { get { return (Vector2[])m_Points.Clone(); } set { m_Points = value ?? new Vector2[0]; m_AabbStamp = -1; m_WorldPointsStamp = -1; } }
+        public Vector2[] points { get { return (Vector2[])m_Points.Clone(); } set { m_Points = value ?? new Vector2[0]; m_AabbStamp = -1; m_WorldPointsStamp = -1; KNL.Physics2DSystem.MarkStaticColliderMoved(); } }
         public int pointCount { get { return m_Points.Length; } }
         internal override void LocalPoints(List<Vector2> p) { foreach (var v in m_Points) p.Add(v + m_Offset); }
         internal Vector2[] m_WorldPoints;
@@ -253,8 +253,8 @@ namespace UnityEngine
 
     public partial class MaterialPropertyBlock
     {
-        public void SetColor(int id, Color c) { colors[Shader.NameOf(id)] = c; }
-        public void SetFloat(int id, float f) { floats[Shader.NameOf(id)] = f; }
+        public void SetColor(int id, Color c) { SetColor(Shader.NameOf(id), c); }
+        public void SetFloat(int id, float f) { SetFloat(Shader.NameOf(id), f); }
     }
 }
 
@@ -361,14 +361,126 @@ namespace KNL
         public static bool Overlaps(Collider2D a, Collider2D b) { return AabbOf(a).Overlaps(AabbOf(b)); }
 
         // ------------------------------------------------------------- registry
-        sealed class Entry { public Collider2D c; public Rigidbody2D rb; public Aabb box; public int layer; public float sortedX; }
+        sealed class Entry
+        {
+            public Collider2D c;
+            public Transform tr;
+            public Rigidbody2D rb;
+            public Aabb box;
+            public int layer;
+            public uint layerBit;
+            public byte physMask;
+            public int lastAabbStamp;
+            public float sortedX;
+        }
         static readonly List<Entry> entries = new List<Entry>();
+        static readonly List<Entry> staticEntries = new List<Entry>();
+        static readonly List<Entry> dynamicEntries = new List<Entry>();
         static bool entriesOrdered;
         static readonly List<Entry> entryPool = new List<Entry>();   // reused every step (M5: no per-step garbage)
         static readonly List<Rigidbody2D> bodies = new List<Rigidbody2D>();
-        sealed class MaskEntries { public int version = -1; public readonly List<Entry> items = new List<Entry>(); }
+        sealed class MaskEntries
+        {
+            public int version = -1;
+            public int prefixVersion = -1;
+            public readonly List<Entry> items = new List<Entry>();
+            public readonly List<Entry> wide = new List<Entry>();
+            public readonly List<Entry> narrow = new List<Entry>();
+            public float[] narrowPrefixMaxX1 = new float[0];
+        }
         static readonly Dictionary<int, MaskEntries> maskEntries = new Dictionary<int, MaskEntries>();
+        static readonly MaskEntries allMaskEntries = new MaskEntries();
         static int queryOrderVersion;
+        static int boundsVersion;
+        static int s_StructureVersion = 1;
+        static int lastStructureVersion = -1;
+        static bool s_StaticMoved = true;
+        public static void MarkStructureDirty() { unchecked { s_StructureVersion++; } }
+        public static void MarkStaticColliderMoved() { s_StaticMoved = true; }
+
+        static void RefreshMaskPartitions(MaskEntries me)
+        {
+            me.wide.Clear();
+            me.narrow.Clear();
+            var list = me.items;
+            int n = list.Count;
+            for (int i = 0; i < n; i++)
+            {
+                var e = list[i];
+                float x0 = e.box.x0, x1 = e.box.x1;
+                if (float.IsNaN(x0) || float.IsNaN(x1) || (x1 - x0) > 8f) me.wide.Add(e);
+                else me.narrow.Add(e);
+            }
+            int nn = me.narrow.Count;
+            if (me.narrowPrefixMaxX1.Length < nn) me.narrowPrefixMaxX1 = new float[Math.Max(64, nn * 2)];
+            float mx = float.NegativeInfinity;
+            var pref = me.narrowPrefixMaxX1;
+            for (int i = 0; i < nn; i++)
+            {
+                float x1 = me.narrow[i].box.x1;
+                if (x1 > mx) mx = x1;
+                pref[i] = mx;
+            }
+        }
+
+        static int LowerBoundMaxX1(float[] prefix, int n, float minX)
+        {
+            int lo = 0, hi = n;
+            while (lo < hi)
+            {
+                int mid = (lo + hi) >> 1;
+                if (prefix[mid] < minX) lo = mid + 1;
+                else hi = mid;
+            }
+            return lo;
+        }
+
+        static MaskEntries MaskDataFor(int mask)
+        {
+            if (mask == -1)
+            {
+                if (allMaskEntries.version != queryOrderVersion)
+                {
+                    allMaskEntries.items.Clear();
+                    allMaskEntries.items.AddRange(entries);
+                    allMaskEntries.version = queryOrderVersion;
+                    allMaskEntries.prefixVersion = -1;
+                }
+                if (allMaskEntries.prefixVersion != boundsVersion)
+                {
+                    RefreshMaskPartitions(allMaskEntries);
+                    allMaskEntries.prefixVersion = boundsVersion;
+                }
+                return allMaskEntries;
+            }
+            MaskEntries filtered;
+            if (!maskEntries.TryGetValue(mask, out filtered))
+            {
+                // The game repeats a small set of masks. Unusual/adversarial masks retain
+                // the ordinary scan rather than growing an unbounded cache.
+                if (maskEntries.Count >= 32) return MaskDataFor(-1);
+                filtered = new MaskEntries(); maskEntries.Add(mask, filtered);
+            }
+            if (filtered.version != queryOrderVersion)
+            {
+                filtered.items.Clear();
+                int n = entries.Count;
+                uint umask = (uint)mask;
+                for (int i = 0; i < n; i++)
+                {
+                    var e = entries[i];
+                    if ((e.layerBit & umask) != 0) filtered.items.Add(e);
+                }
+                filtered.version = queryOrderVersion;
+                filtered.prefixVersion = -1;
+            }
+            if (filtered.prefixVersion != boundsVersion)
+            {
+                RefreshMaskPartitions(filtered);
+                filtered.prefixVersion = boundsVersion;
+            }
+            return filtered;
+        }
 
         static List<Entry> EntriesForMask(int mask)
         {
@@ -376,31 +488,156 @@ namespace KNL
             MaskEntries filtered;
             if (!maskEntries.TryGetValue(mask, out filtered))
             {
-                // The game repeats a small set of masks. Unusual/adversarial masks retain
-                // the ordinary scan rather than growing an unbounded cache.
                 if (maskEntries.Count >= 32) return entries;
                 filtered = new MaskEntries(); maskEntries.Add(mask, filtered);
             }
             if (filtered.version != queryOrderVersion)
             {
                 filtered.items.Clear();
-                for (int i = 0; i < entries.Count; i++)
-                    if (((1 << entries[i].layer) & mask) != 0) filtered.items.Add(entries[i]);
+                int n = entries.Count;
+                uint umask = (uint)mask;
+                for (int i = 0; i < n; i++)
+                {
+                    var e = entries[i];
+                    if ((e.layerBit & umask) != 0) filtered.items.Add(e);
+                }
                 filtered.version = queryOrderVersion;
+                filtered.prefixVersion = -1;
             }
             return filtered.items;
         }
 
         static readonly Comparison<Entry> s_EntryComparison = (a, b) => a.box.x0.CompareTo(b.box.x0);
 
+        static void InsertionSortEntries(List<Entry> list)
+        {
+            int n = list.Count;
+            for (int i = 1; i < n; i++)
+            {
+                var cur = list[i];
+                float cx = cur.box.x0;
+                int j = i - 1;
+                if (list[j].box.x0 <= cx) continue;
+                while (j >= 0 && list[j].box.x0 > cx) { list[j + 1] = list[j]; j--; }
+                list[j + 1] = cur;
+            }
+        }
+
         static void Gather()
         {
-            int gatherCount = 0, liveBodyCount = 0;
-            bool sameStructure = true;
-            bool sameLayers = true;
+            bool sameStructure = (lastStructureVersion == s_StructureVersion);
+            bool anyMoved = false;
+            bool hasNaN = false;
+            int gatherCount;
+
+            if (sameStructure)
+            {
+                if (s_StaticMoved)
+                {
+                    int sn = staticEntries.Count;
+                    bool staticMoved = false;
+                    for (int i = 0; i < sn; i++)
+                    {
+                        var e = staticEntries[i];
+                        var tr = e.tr;
+                        if (tr == null || tr.c_WorldDirty || e.lastAabbStamp != tr.m_Stamp || e.c.m_AabbStamp != tr.m_Stamp)
+                        {
+                            e.box = AabbOf(e.c);
+                            e.lastAabbStamp = e.c.m_AabbStamp;
+                            staticMoved = true;
+                            anyMoved = true;
+                            if (float.IsNaN(e.box.x0)) hasNaN = true;
+                        }
+                        if (tr != null) tr.m_HasStaticCollider = true;
+                    }
+                    s_StaticMoved = false;
+                    if (staticMoved && !hasNaN) InsertionSortEntries(staticEntries);
+                }
+                int dn = dynamicEntries.Count;
+                bool dynMoved = false;
+                for (int i = 0; i < dn; i++)
+                {
+                    var e = dynamicEntries[i];
+                    var tr = e.tr;
+                    if (tr == null || tr.c_WorldDirty || e.lastAabbStamp != tr.m_Stamp || e.c.m_AabbStamp != tr.m_Stamp)
+                    {
+                        e.box = AabbOf(e.c);
+                        e.lastAabbStamp = e.c.m_AabbStamp;
+                        dynMoved = true;
+                        anyMoved = true;
+                        if (float.IsNaN(e.box.x0)) hasNaN = true;
+                    }
+                }
+                gatherCount = staticEntries.Count + dn;
+                if (!anyMoved && entries.Count == gatherCount)
+                {
+                    entriesOrdered = true;
+                    return;
+                }
+                if (!hasNaN)
+                {
+                    if (dynMoved) InsertionSortEntries(dynamicEntries);
+                    // Linear O(N) merge of pre-sorted staticEntries + dynamicEntries into entries.
+                    // Static-static ties already match the framework sort order from structure build.
+                    int sn = staticEntries.Count;
+                    bool orderChanged = entries.Count != gatherCount;
+                    if (entries.Count < gatherCount)
+                    {
+                        entries.Clear();
+                        for (int k = 0; k < gatherCount; k++) entries.Add(null);
+                    }
+                    else if (entries.Count > gatherCount) entries.RemoveRange(gatherCount, entries.Count - gatherCount);
+                    int si = 0, di = 0, outIdx = 0;
+                    bool dynTie = false;
+                    while (si < sn && di < dn)
+                    {
+                        var se = staticEntries[si];
+                        var de = dynamicEntries[di];
+                        Entry pick;
+                        if (se.box.x0 < de.box.x0) { pick = se; si++; }
+                        else if (de.box.x0 < se.box.x0) { pick = de; di++; }
+                        else { dynTie = true; pick = se; si++; }
+                        if (!ReferenceEquals(entries[outIdx], pick)) { entries[outIdx] = pick; orderChanged = true; }
+                        outIdx++;
+                    }
+                    while (si < sn)
+                    {
+                        var pick = staticEntries[si++];
+                        if (!ReferenceEquals(entries[outIdx], pick)) { entries[outIdx] = pick; orderChanged = true; }
+                        outIdx++;
+                    }
+                    while (di < dn)
+                    {
+                        var pick = dynamicEntries[di++];
+                        if (!ReferenceEquals(entries[outIdx], pick)) { entries[outIdx] = pick; orderChanged = true; }
+                        outIdx++;
+                    }
+                    if (!dynTie)
+                    {
+                        if (orderChanged) queryOrderVersion++;
+                        boundsVersion++;
+                        entriesOrdered = true;
+                        return;
+                    }
+                }
+                // Fall back to exact framework sort only if NaN or a dynamic entry tied a static x0.
+                entries.Clear();
+                for (int i = 0; i < gatherCount; i++) entries.Add(entryPool[i]);
+                entries.Sort(s_EntryComparison);
+                queryOrderVersion++;
+                boundsVersion++;
+                entriesOrdered = true;
+                return;
+            }
+
+            // Full structure rebuild (collider/rigidbody added, removed, enabled, or layer changed).
+            gatherCount = 0;
+            int liveBodyCount = 0;
             int pass = GameObject.NewPass();
             var cols = Collider2D.s_All;
             int colCount = cols.Count;
+            staticEntries.Clear();
+            dynamicEntries.Clear();
             for (int i = 0; i < colCount; i++)
             {
                 var c = cols[i];
@@ -409,12 +646,29 @@ namespace KNL
                 if (g == null || g.m_Destroyed || !g.ActiveInPass(pass)) continue;
                 if (entryPool.Count == gatherCount) entryPool.Add(new Entry());
                 var e = entryPool[gatherCount++];
-                if (!ReferenceEquals(e.c, c)) { sameStructure = false; e.c = c; }
+                var tr = g.m_Transform;
+                if (!ReferenceEquals(e.c, c)) { e.c = c; e.tr = tr; e.lastAabbStamp = int.MinValue; }
                 var attached = BodyOf(c, pass);
-                if (!ReferenceEquals(e.rb, attached)) e.rb = attached;
+                e.rb = attached;
+                byte pm = g.PhysicsMask;
+                if (attached != null && !ReferenceEquals(attached.m_GameObject, g) && attached.m_GameObject != null)
+                    pm |= attached.m_GameObject.PhysicsMask;
+                e.physMask = pm;
                 e.box = AabbOf(c);
-                if (e.layer != g.m_Layer) { e.layer = g.m_Layer; sameLayers = false; }
-                if (float.IsNaN(e.box.x0) || float.IsNaN(e.sortedX)) sameStructure = false;
+                e.lastAabbStamp = c.m_AabbStamp;
+                int gl = g.m_Layer;
+                if (e.layer != gl) { e.layer = gl; e.layerBit = 1u << (gl & 31); }
+                else if (e.layerBit == 0) e.layerBit = 1u << (gl & 31);
+                if (float.IsNaN(e.box.x0)) hasNaN = true;
+                if (attached == null && tr != null)
+                {
+                    tr.m_HasStaticCollider = true;
+                    staticEntries.Add(e);
+                }
+                else
+                {
+                    dynamicEntries.Add(e);
+                }
             }
             var bds = Rigidbody2D.s_All;
             int bdCount = bds.Count;
@@ -429,25 +683,24 @@ namespace KNL
                 liveBodyCount++;
             }
             if (liveBodyCount < bodies.Count) bodies.RemoveRange(liveBodyCount, bodies.Count - liveBodyCount);
-            // Pool entries keep their identity while the active registry is unchanged.
-            // Reuse the last sweep order only if every strict/equal neighbor relationship
-            // is unchanged. Otherwise sort the original registry order exactly as before,
-            // including the framework sort's ordering of equal-x colliders.
-            bool sorted = sameStructure && entries.Count == gatherCount;
-            if (sorted)
-                for (int i = 1; i < entries.Count; i++)
-                {
-                    var a = entries[i - 1]; var b = entries[i];
-                    if (a.box.x0 > b.box.x0 || (a.box.x0 == b.box.x0) != (a.sortedX == b.sortedX)) { sorted = false; break; }
-                }
-            if (!sorted)
+            lastStructureVersion = s_StructureVersion;
+            s_StaticMoved = false;
+
+            entries.Clear();
+            for (int i = 0; i < gatherCount; i++) entries.Add(entryPool[i]);
+            entries.Sort(s_EntryComparison);
+            // Keep staticEntries and dynamicEntries pre-sorted for fast O(N) merges on subsequent steps.
+            staticEntries.Clear();
+            dynamicEntries.Clear();
+            for (int i = 0; i < entries.Count; i++)
             {
-                entries.Clear();
-                for (int i = 0; i < gatherCount; i++) entries.Add(entryPool[i]);
-                entries.Sort(s_EntryComparison);
-                for (int i = 0; i < entries.Count; i++) entries[i].sortedX = entries[i].box.x0;
+                var e = entries[i];
+                e.sortedX = e.box.x0;
+                if (e.rb == null && e.tr != null) staticEntries.Add(e);
+                else dynamicEntries.Add(e);
             }
-            if (!sorted || !sameLayers) queryOrderVersion++;
+            queryOrderVersion++;
+            boundsVersion++;
             entriesOrdered = true;
         }
 
@@ -504,7 +757,20 @@ namespace KNL
                     t.position = new Vector3(p.x + v.x * dt, p.y + v.y * dt, p.z);
                 }
                 if (rb.m_AngularVelocity != 0 && (rb.m_Constraints & RigidbodyConstraints2D.FreezeRotation) == 0)
-                    rb.transform.Rotate(0, 0, rb.m_AngularVelocity * dt);
+                {
+                    var t = rb.transform;
+                    if (rb.m_CenterOfMass.x == 0f && rb.m_CenterOfMass.y == 0f)
+                        t.Rotate(0, 0, rb.m_AngularVelocity * dt);
+                    else
+                    {
+                        // Rigid-body rotation pivots around worldCenterOfMass, not transform.position.
+                        Vector2 com = rb.worldCenterOfMass;
+                        t.Rotate(0, 0, rb.m_AngularVelocity * dt);
+                        Vector2 newCom = rb.worldCenterOfMass;
+                        var p = t.position;
+                        t.position = new Vector3(p.x + (com.x - newCom.x), p.y + (com.y - newCom.y), p.z);
+                    }
+                }
                 HingePhysics.AfterIntegrate(rb);
             }
             HingePhysics.FinishIntegrate();
@@ -524,17 +790,21 @@ namespace KNL
             {
                 var A = entries[i];
                 bool staticA = A.rb == null;
+                uint maskA = layerMatrix[A.layer & 31];
+                bool trigA = A.c.m_IsTrigger;
+                byte pmA = A.physMask;
                 for (int j = staticA ? nextBodyEntry[i + 1] : i + 1; j < entryCount; j = staticA ? nextBodyEntry[j + 1] : j + 1)
                 {
                     var B = entries[j];
                     if (B.box.x0 > A.box.x1) break;
-                    if (!LayersCollide(A.layer, B.layer)) continue;
-                    if (!A.box.Overlaps(B.box)) continue;
+                    if ((maskA & B.layerBit) == 0) continue;
+                    if (A.box.y0 > B.box.y1 || A.box.y1 < B.box.y0 || A.box.x0 > B.box.x1) continue;
                     if (A.rb != null && ReferenceEquals(A.rb, B.rb)) continue;   // same body
                     if (HingePhysics.SuppressCollision(A.rb, B.rb)) continue;
                     if (PouchPhysics.Handles(A.c, B.c)) continue;
-                    if (A.c.m_IsTrigger || B.c.m_IsTrigger)
+                    if (trigA || B.c.m_IsTrigger)
                     {
+                        if (((pmA | B.physMask) & 7) == 0) continue;
                         if (A.c is EdgeCollider2D || B.c is EdgeCollider2D)
                         { if (!EdgeTouch(A, B)) continue; }
                         else if (A.c is PolygonCollider2D || B.c is PolygonCollider2D)
@@ -542,8 +812,9 @@ namespace KNL
                         triggersNow.Add(Key(A.c, B.c));
                         continue;
                     }
-                    Resolve(A, B);
-                    if ((HingePhysics.ContainsBody(A.rb) || HingePhysics.ContainsBody(B.rb)) && contactsNow.Contains(Key(A.c, B.c)))
+                    bool horiz;
+                    bool hit = Resolve(A, B, ((pmA | B.physMask) & 56) != 0, out horiz);
+                    if (hit && (HingePhysics.ContainsBody(A.rb) || HingePhysics.ContainsBody(B.rb)))
                         hingeContacts.Add(new HingeContact { a = A, b = B });
                 }
             }
@@ -552,18 +823,23 @@ namespace KNL
             // Ground contacts and axle constraints must support the same assembly. Revisit
             // only contacts involving a hinge body; unrelated collision work is unchanged.
             if (hingeContacts.Count > 0)
-                for (int iteration = 0; iteration < 4; iteration++)
+            {
+                for (int iteration = 0; iteration < 12; iteration++)
                 {
-                    foreach (var contact in hingeContacts)
+                    for (int ci = 0; ci < hingeContacts.Count; ci++)
                     {
+                        var contact = hingeContacts[ci];
                         contact.a.box = AabbOf(contact.a.c); contact.b.box = AabbOf(contact.b.c);
-                        Resolve(contact.a, contact.b);
+                        bool unusedHoriz;
+                        Resolve(contact.a, contact.b, false, out unusedHoriz);
                     }
                     HingePhysics.Solve(4, 4);
                 }
-            // Resolve may move entry bounds across a neighbor. Queries in callbacks must
-            // keep their existing snapshot/order semantics, without an unsafe x early-out.
+            }
+            // Resolve and Dispatch callbacks can move colliders before the next query;
+            // mark entries unordered so EnsureGathered refreshes dynamic AABBs once.
             entriesOrdered = false;
+            boundsVersion++;
             Dispatch();
             if (Prof.Level > 1) Prof.Add("  physics messages", pt);
         }
@@ -792,18 +1068,22 @@ namespace KNL
             return false;
         }
 
-        static void Resolve(Entry A, Entry B)
+        static bool Resolve(Entry A, Entry B, bool recordContact, out bool movedHorizontal)
         {
+            movedHorizontal = false;
             bool aDyn = A.rb != null && A.rb.m_BodyType == 0, bDyn = B.rb != null && B.rb.m_BodyType == 0;
-            if (!aDyn && !bDyn) return;   // kinematic/static contacts produce no response
+            if (!aDyn && !bDyn) return false;   // kinematic/static contacts produce no response
             Entry dyn = aDyn ? A : B, other = aDyn ? B : A;
             if (aDyn && bDyn)
             {   // dynamic vs dynamic: report only (no response), with a contact at the overlap centre
-                var kk = Key(A.c, B.c); contactsNow.Add(kk);
-                float cx = (Mathf.Max(A.box.x0, B.box.x0) + Mathf.Min(A.box.x1, B.box.x1)) / 2f, cy = (Mathf.Max(A.box.y0, B.box.y0) + Mathf.Min(A.box.y1, B.box.y1)) / 2f;
-                var cc = new Collision2D { m_RelVel = A.rb.m_Velocity - B.rb.m_Velocity };
-                cc.m_Contacts = new[] { new ContactPoint2D { m_Point = new Vector2(cx, cy), m_Normal = (A.box.x0 + A.box.x1) < (B.box.x0 + B.box.x1) ? Vector2.left : Vector2.right } };
-                contactInfo[kk] = cc;
+                if (recordContact)
+                {
+                    var kk = Key(A.c, B.c); contactsNow.Add(kk);
+                    float cx = (Mathf.Max(A.box.x0, B.box.x0) + Mathf.Min(A.box.x1, B.box.x1)) / 2f, cy = (Mathf.Max(A.box.y0, B.box.y0) + Mathf.Min(A.box.y1, B.box.y1)) / 2f;
+                    var cc = new Collision2D { m_RelVel = A.rb.m_Velocity - B.rb.m_Velocity };
+                    cc.m_Contacts = new[] { new ContactPoint2D { m_Point = new Vector2(cx, cy), m_Normal = (A.box.x0 + A.box.x1) < (B.box.x0 + B.box.x1) ? Vector2.left : Vector2.right } };
+                    contactInfo[kk] = cc;
+                }
 
                 // Debris / bag coins stacking
                 float rA = Mathf.Min(A.box.x1 - A.box.x0, A.box.y1 - A.box.y0) * 0.5f;
@@ -829,21 +1109,22 @@ namespace KNL
                         tB.position = new Vector3(pB.x + dnx * dpen, pB.y + dny * dpen, pB.z);
                         B.box.x0 += dnx * dpen; B.box.x1 += dnx * dpen; B.box.y0 += dny * dpen; B.box.y1 += dny * dpen;
                         B.rb.m_Velocity *= 0.8f;
+                        if (dnx != 0f) movedHorizontal = true;
                     }
                 }
-                return;
+                return true;
             }
             Vector2 n; float pen;
             if (other.c is EdgeCollider2D)
             {
                 float x = (dyn.box.x0 + dyn.box.x1) / 2f, y = EdgeY((EdgeCollider2D)other.c, x);
-                if (float.IsNaN(y) || dyn.box.y0 > y || dyn.box.y1 < y) return;
+                if (float.IsNaN(y) || dyn.box.y0 > y || dyn.box.y1 < y) return false;
                 n = Vector2.up; pen = y - dyn.box.y0;
-                if (pen > (dyn.box.y1 - dyn.box.y0) * 0.75f + 0.25f) return;  // deep: started below the ground
+                if (pen > (dyn.box.y1 - dyn.box.y0) * 0.75f + 0.25f) return false;  // deep: started below the ground
             }
             else if (other.c is PolygonCollider2D)
             {
-                if (!PolygonResolve((PolygonCollider2D)other.c, dyn, out n, out pen)) return;
+                if (!PolygonResolve((PolygonCollider2D)other.c, dyn, out n, out pen)) return false;
             }
             else
             {
@@ -855,6 +1136,7 @@ namespace KNL
             var rb = dyn.rb; var t = rb.transform; var p = t.position;
             t.position = new Vector3(p.x + n.x * pen, p.y + n.y * pen, p.z);
             dyn.box.x0 += n.x * pen; dyn.box.x1 += n.x * pen; dyn.box.y0 += n.y * pen; dyn.box.y1 += n.y * pen;
+            if (n.x != 0f && pen != 0f) movedHorizontal = true;
             float vn = Vector2.Dot(rb.m_Velocity, n);
             var relVel = rb.m_Velocity;
             if (vn < 0f)
@@ -867,11 +1149,15 @@ namespace KNL
                 rb.m_Velocity -= tan * vt * Mathf.Clamp01(fr * 0.5f);
                 if (n.y > 0.5f) rb.m_AngularVelocity *= 0.8f;
             }
-            var k = Key(A.c, B.c);
-            contactsNow.Add(k);
-            var col = new Collision2D { m_RelVel = relVel };
-            col.m_Contacts = new[] { new ContactPoint2D { m_Point = new Vector2((dyn.box.x0 + dyn.box.x1) / 2, n.y > 0 ? dyn.box.y0 : dyn.box.y1), m_Normal = n } };
-            contactInfo[k] = col;
+            if (recordContact)
+            {
+                var k = Key(A.c, B.c);
+                contactsNow.Add(k);
+                var col = new Collision2D { m_RelVel = relVel };
+                col.m_Contacts = new[] { new ContactPoint2D { m_Point = new Vector2((dyn.box.x0 + dyn.box.x1) / 2, n.y > 0 ? dyn.box.y0 : dyn.box.y1), m_Normal = n } };
+                contactInfo[k] = col;
+            }
+            return true;
         }
         static float Bounce(Collider2D c) { var m = c.m_Material; return m != null ? m.m_Bounciness : 0f; }
         static float Friction(Collider2D c) { var m = c.m_Material; return m != null ? m.m_Friction : 0.4f; }
@@ -894,9 +1180,17 @@ namespace KNL
         // -------------------------------------------------------------- messages
         static void Dispatch()
         {
-            foreach (var k in triggersNow) Send(k, triggersPrev.Contains(k) ? (byte)2 : (byte)1, triggersPrev.Contains(k) ? "OnTriggerStay2D" : "OnTriggerEnter2D", true);
+            foreach (var k in triggersNow)
+            {
+                bool stay = triggersPrev.Contains(k);
+                Send(k, stay ? (byte)2 : (byte)1, stay ? "OnTriggerStay2D" : "OnTriggerEnter2D", true);
+            }
             foreach (var k in triggersPrev) if (!triggersNow.Contains(k)) Send(k, 4, "OnTriggerExit2D", true);
-            foreach (var k in contactsNow) Send(k, contactsPrev.Contains(k) ? (byte)16 : (byte)8, contactsPrev.Contains(k) ? "OnCollisionStay2D" : "OnCollisionEnter2D", false);
+            foreach (var k in contactsNow)
+            {
+                bool stay = contactsPrev.Contains(k);
+                Send(k, stay ? (byte)16 : (byte)8, stay ? "OnCollisionStay2D" : "OnCollisionEnter2D", false);
+            }
             var t = triggersPrev; triggersPrev = triggersNow; triggersNow = t;
             var c = contactsPrev; contactsPrev = contactsNow; contactsNow = c;
             contactInfo.Clear();
@@ -942,14 +1236,14 @@ namespace KNL
                     var info = KNL.ScriptInfo.Of(mb.GetType());
                     if ((info.physicsMask & mask) != 0)
                     {
-                        System.Reflection.MethodInfo m = (mask == 1) ? info.OnTriggerEnter2D :
-                                       (mask == 2) ? info.OnTriggerStay2D :
-                                       (mask == 4) ? info.OnTriggerExit2D :
-                                       (mask == 8) ? info.OnCollisionEnter2D :
-                                       (mask == 16) ? info.OnCollisionStay2D : info.OnCollisionExit2D;
-                        if (m != null)
+                        Func<object, object, object> inv = (mask == 1) ? info.InvokeTriggerEnter2D :
+                                       (mask == 2) ? info.InvokeTriggerStay2D :
+                                       (mask == 4) ? info.InvokeTriggerExit2D :
+                                       (mask == 8) ? info.InvokeCollisionEnter2D :
+                                       (mask == 16) ? info.InvokeCollisionStay2D : info.InvokeCollisionExit2D;
+                        if (inv != null)
                         {
-                            try { Reflect.Call(m, mb, arg); }
+                            try { inv(mb, arg); }
                             catch (Exception e) { Lifecycle.Fail(mb, msg, e); }
                         }
                     }
@@ -978,23 +1272,40 @@ namespace KNL
             EnsureGathered();
             var result = new List<Collider2D>();
             var candidates = EntriesForMask(mask);
-            for (int i = 0; i < candidates.Count; i++)
+            uint umask = (uint)mask;
+            int n = candidates.Count;
+            for (int i = 0; i < n; i++)
             {
                 var e = candidates[i];
-                // ContainsPoint refreshes a collider's live transform even between queries
-                // in the same frame; its older gather bound cannot safely cull that test.
-                if (!e.c.m_Destroyed && ((1 << e.layer) & mask) != 0 && ContainsPoint(e.c, p)) result.Add(e.c);
+                if (e.c.m_Destroyed || (e.layerBit & umask) == 0) continue;
+                var tr = e.tr;
+                if (tr != null && tr.c_Valid && !tr.c_WorldDirty && e.c.m_AabbStamp == tr.m_Stamp)
+                {
+                    var b = e.c.m_CachedAabb;
+                    if (p.x < b.x0 || p.x > b.x1 || p.y < b.y0 || p.y > b.y1) continue;
+                }
+                if (ContainsPoint(e.c, p)) result.Add(e.c);
             }
             return result;
         }
         public static int QueryPointNonAlloc(Vector2 p, int mask, Collider2D[] result)
         {
             EnsureGathered(); int count = 0, capacity = result.Length;
+            if (capacity == 0) return 0;
             var candidates = EntriesForMask(mask);
-            for (int i = 0; i < candidates.Count && count < capacity; i++)
+            uint umask = (uint)mask;
+            int n = candidates.Count;
+            for (int i = 0; i < n && count < capacity; i++)
             {
                 var e = candidates[i];
-                if (!e.c.m_Destroyed && ((1 << e.layer) & mask) != 0 && ContainsPoint(e.c, p)) result[count++] = e.c;
+                if (e.c.m_Destroyed || (e.layerBit & umask) == 0) continue;
+                var tr = e.tr;
+                if (tr != null && tr.c_Valid && !tr.c_WorldDirty && e.c.m_AabbStamp == tr.m_Stamp)
+                {
+                    var b = e.c.m_CachedAabb;
+                    if (p.x < b.x0 || p.x > b.x1 || p.y < b.y0 || p.y > b.y1) continue;
+                }
+                if (ContainsPoint(e.c, p)) result[count++] = e.c;
             }
             return count;
         }
@@ -1002,12 +1313,22 @@ namespace KNL
         {
             var q = new Aabb { x0 = Mathf.Min(a.x, b.x), x1 = Mathf.Max(a.x, b.x), y0 = Mathf.Min(a.y, b.y), y1 = Mathf.Max(a.y, b.y) };
             EnsureGathered(); var result = new List<Collider2D>();
-            var candidates = EntriesForMask(mask);
-            for (int i = 0; i < candidates.Count; i++)
+            var md = MaskDataFor(mask);
+            uint umask = (uint)mask;
+            var wide = md.wide;
+            for (int i = 0; i < wide.Count; i++)
             {
-                var e = candidates[i];
+                var e = wide[i];
+                if (!e.c.m_Destroyed && (e.layerBit & umask) != 0 && e.box.Overlaps(q)) result.Add(e.c);
+            }
+            var narrow = md.narrow;
+            int n = narrow.Count;
+            int start = entriesOrdered ? LowerBoundMaxX1(md.narrowPrefixMaxX1, n, q.x0) : 0;
+            for (int i = start; i < n; i++)
+            {
+                var e = narrow[i];
                 if (entriesOrdered && e.box.x0 > q.x1) break;
-                if (!e.c.m_Destroyed && ((1 << e.layer) & mask) != 0 && e.box.Overlaps(q)) result.Add(e.c);
+                if (!e.c.m_Destroyed && (e.layerBit & umask) != 0 && e.box.Overlaps(q)) result.Add(e.c);
             }
             return result;
         }
@@ -1015,25 +1336,50 @@ namespace KNL
         {
             var q = new Aabb { x0 = Mathf.Min(a.x, b.x), x1 = Mathf.Max(a.x, b.x), y0 = Mathf.Min(a.y, b.y), y1 = Mathf.Max(a.y, b.y) };
             EnsureGathered(); int count = 0, capacity = result.Length;
-            var candidates = EntriesForMask(mask);
-            for (int i = 0; i < candidates.Count && count < capacity; i++)
+            if (capacity == 0) return 0;
+            var md = MaskDataFor(mask);
+            uint umask = (uint)mask;
+            var wide = md.wide;
+            for (int i = 0; i < wide.Count && count < capacity; i++)
             {
-                var e = candidates[i];
+                var e = wide[i];
+                if (!e.c.m_Destroyed && (e.layerBit & umask) != 0 && e.box.Overlaps(q)) result[count++] = e.c;
+            }
+            var narrow = md.narrow;
+            int n = narrow.Count;
+            int start = entriesOrdered ? LowerBoundMaxX1(md.narrowPrefixMaxX1, n, q.x0) : 0;
+            for (int i = start; i < n && count < capacity; i++)
+            {
+                var e = narrow[i];
                 if (entriesOrdered && e.box.x0 > q.x1) break;
-                if (!e.c.m_Destroyed && ((1 << e.layer) & mask) != 0 && e.box.Overlaps(q)) result[count++] = e.c;
+                if (!e.c.m_Destroyed && (e.layerBit & umask) != 0 && e.box.Overlaps(q)) result[count++] = e.c;
             }
             return count;
         }
         public static List<Collider2D> QueryCircle(Vector2 c, float r, int mask)
         {
             EnsureGathered(); var result = new List<Collider2D>();
-            var candidates = EntriesForMask(mask);
-            for (int i = 0; i < candidates.Count; i++)
+            var md = MaskDataFor(mask);
+            uint umask = (uint)mask;
+            float maxX = c.x + r, rSq = r * r;
+            var wide = md.wide;
+            for (int i = 0; i < wide.Count; i++)
             {
-                var e = candidates[i];
-                if (e.c.m_Destroyed || ((1 << e.layer) & mask) == 0) continue;
+                var e = wide[i];
+                if (e.c.m_Destroyed || (e.layerBit & umask) == 0) continue;
                 float cx = Mathf.Clamp(c.x, e.box.x0, e.box.x1), cy = Mathf.Clamp(c.y, e.box.y0, e.box.y1);
-                if ((cx - c.x) * (cx - c.x) + (cy - c.y) * (cy - c.y) <= r * r) result.Add(e.c);
+                if ((cx - c.x) * (cx - c.x) + (cy - c.y) * (cy - c.y) <= rSq) result.Add(e.c);
+            }
+            var narrow = md.narrow;
+            int n = narrow.Count;
+            int start = entriesOrdered ? LowerBoundMaxX1(md.narrowPrefixMaxX1, n, c.x - r) : 0;
+            for (int i = start; i < n; i++)
+            {
+                var e = narrow[i];
+                if (entriesOrdered && e.box.x0 > maxX) break;
+                if (e.c.m_Destroyed || (e.layerBit & umask) == 0) continue;
+                float cx = Mathf.Clamp(c.x, e.box.x0, e.box.x1), cy = Mathf.Clamp(c.y, e.box.y0, e.box.y1);
+                if ((cx - c.x) * (cx - c.x) + (cy - c.y) * (cy - c.y) <= rSq) result.Add(e.c);
             }
             return result;
         }
@@ -1069,6 +1415,41 @@ namespace KNL
             tHit = tmin;
             return true;
         }
+        static void CastCheckEntry(Entry e, Collider2D c, Rigidbody2D rb, uint collMask, Vector2 ctr, Vector2 half, Vector2 direction, float distance, bool vertical, bool fastVertY, float invDirY, List<RaycastHit2D> hits)
+        {
+            if (e.c.m_Destroyed || ReferenceEquals(e.c, c) || (rb != null && ReferenceEquals(e.rb, rb)) || e.c.m_IsTrigger) return;
+            if ((collMask & e.layerBit) == 0) return;
+            float x0 = e.box.x0 - half.x, x1 = e.box.x1 + half.x;
+            if (vertical)
+            {
+                if (ctr.x < x0 || ctr.x > x1) return;
+                if (fastVertY && !float.IsNaN(e.box.y0) && !float.IsNaN(e.box.y1))
+                {
+                    float y0 = e.box.y0 - half.y, y1 = e.box.y1 + half.y;
+                    float t; Vector2 norm;
+                    if (direction.y > 0f)
+                    {
+                        if (ctr.y > y1) return;
+                        if (ctr.y >= y0) { t = 0f; norm = Vector2.zero; }
+                        else { t = (y0 - ctr.y) * invDirY; norm = new Vector2(0f, -1f); }
+                    }
+                    else
+                    {
+                        if (ctr.y < y0) return;
+                        if (ctr.y <= y1) { t = 0f; norm = Vector2.zero; }
+                        else { t = (y1 - ctr.y) * invDirY; norm = new Vector2(0f, 1f); }
+                    }
+                    if (t <= distance)
+                        hits.Add(new RaycastHit2D { m_Collider = e.c, m_Point = new Vector2(ctr.x + direction.x * t, ctr.y + direction.y * t), m_Normal = norm, m_Distance = t });
+                    return;
+                }
+            }
+            var grown = new Aabb { x0 = x0, x1 = x1, y0 = e.box.y0 - half.y, y1 = e.box.y1 + half.y };
+            float tHit; Vector2 hitNorm;
+            if (RayBox(ctr, direction, grown, out tHit, out hitNorm) && tHit <= distance)
+                hits.Add(new RaycastHit2D { m_Collider = e.c, m_Point = ctr + direction * tHit, m_Normal = hitNorm, m_Distance = tHit });
+        }
+
         [ThreadStatic] static List<RaycastHit2D> castHits;
         static readonly Comparison<RaycastHit2D> s_CastComparison = (a, b) => a.m_Distance.CompareTo(b.m_Distance);
         public static int Cast(Collider2D c, Vector2 dir, RaycastHit2D[] results, float distance)
@@ -1081,26 +1462,38 @@ namespace KNL
             hits.Clear();
             var direction = dir.normalized;
             bool vertical = Mathf.Abs(direction.x) < 1e-9f; // same test as RayBox's x slab
+            bool fastVertY = vertical && Mathf.Abs(direction.y) >= 1e-9f && !float.IsNaN(ctr.y) && !float.IsNaN(half.y);
+            float invDirY = fastVertY ? (1f / direction.y) : 0f;
             int layer = c.gameObject.m_Layer;
+            uint collMask = CollisionMask(layer);
             EnsureGathered();
-            var candidates = EntriesForMask(unchecked((int)CollisionMask(layer)));
-            for (int i = 0; i < candidates.Count; i++)
+            var md = MaskDataFor(unchecked((int)collMask));
+            if (vertical && entriesOrdered && !float.IsNaN(ctr.x) && !float.IsNaN(half.x))
             {
-                var e = candidates[i];
-                if (e.c.m_Destroyed || ReferenceEquals(e.c, c) || (rb != null && ReferenceEquals(e.rb, rb)) || e.c.m_IsTrigger) continue;
-                if (!LayersCollide(layer, e.layer)) continue;
-                float x0 = e.box.x0 - half.x, x1 = e.box.x1 + half.x;
-                // The game's charging Troll casts straight up. Reject only the same
-                // impossible x slabs RayBox would reject; snapshot bounds remain intact.
-                if (vertical)
+                var wide = md.wide;
+                for (int i = 0; i < wide.Count; i++)
+                    CastCheckEntry(wide[i], c, rb, collMask, ctr, half, direction, distance, true, fastVertY, invDirY, hits);
+                var narrow = md.narrow;
+                int nn = narrow.Count;
+                float castMinX = ctr.x - half.x - (Mathf.Abs(ctr.x) + half.x) * 1e-6f - 1e-5f;
+                int start = LowerBoundMaxX1(md.narrowPrefixMaxX1, nn, castMinX);
+                for (int i = start; i < nn; i++)
                 {
-                    if (entriesOrdered && x0 > ctr.x) break;
-                    if (ctr.x < x0 || ctr.x > x1) continue;
+                    var e = narrow[i];
+                    if (e.box.x0 - half.x > ctr.x) break;
+                    CastCheckEntry(e, c, rb, collMask, ctr, half, direction, distance, true, fastVertY, invDirY, hits);
                 }
-                var grown = new Aabb { x0 = x0, x1 = x1, y0 = e.box.y0 - half.y, y1 = e.box.y1 + half.y };
-                float t; Vector2 n;
-                if (RayBox(ctr, direction, grown, out t, out n) && t <= distance)
-                    hits.Add(new RaycastHit2D { m_Collider = e.c, m_Point = ctr + direction * t, m_Normal = n, m_Distance = t });
+            }
+            else
+            {
+                var candidates = md.items;
+                int n = candidates.Count;
+                for (int i = 0; i < n; i++)
+                {
+                    var e = candidates[i];
+                    if (vertical && entriesOrdered && e.box.x0 - half.x > ctr.x) break;
+                    CastCheckEntry(e, c, rb, collMask, ctr, half, direction, distance, vertical, fastVertY, invDirY, hits);
+                }
             }
             hits.Sort(s_CastComparison);
             int k = Mathf.Min(hits.Count, results.Length); for (int i = 0; i < k; i++) results[i] = hits[i];

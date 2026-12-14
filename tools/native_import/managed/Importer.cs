@@ -392,6 +392,7 @@ namespace KNL.Import
                     File.Copy(Path.Combine(source, "Managed", n), Path.Combine(managed, n), true);
                 }
                 Transaction.Commit(root, stage, key);
+                ScraperArt.EnsureForInstall(root);
                 Status("Preparation complete", 1);
             }
         }

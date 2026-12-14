@@ -700,6 +700,7 @@ namespace KNL
                 f.instances.Clear(); f.hierarchyBuilt = false;
             }
             BuildHierarchy(f, tag);
+            RenderSystem.MarkRenderersDirty();
             return tag;
         }
 
@@ -789,6 +790,7 @@ namespace KNL
             c.m_GameObject = go; c.name = go.name;
             go.m_Components.Add(c);
             go.m_PhysicsMaskValid = false;
+            if (c is Collider2D || c is Rigidbody2D || c is MonoBehaviour) Physics2DSystem.MarkStructureDirty();
             if (c is Rigidbody2D) go.m_Transform.InvalidateBodyAttachments();
             if (go.m_Scene != null) RegisterSceneComponent(c);
             Lifecycle.OnComponentAdded(c);
@@ -798,10 +800,10 @@ namespace KNL
         public static void RegisterSceneComponent(Component c)
         {
             if (c == null) return;
-            var r = c as Renderer; if (r != null) { Renderer.s_All.Add(r); return; }
-            var a = c as Animator; if (a != null) { Animator.s_All.Add(a); return; }
-            var col = c as Collider2D; if (col != null) { Collider2D.s_All.Add(col); return; }
-            var rb = c as Rigidbody2D; if (rb != null) { rb.transform.InvalidateBodyAttachments(); Rigidbody2D.s_All.Add(rb); return; }
+            var r = c as Renderer; if (r != null) { Renderer.s_All.Add(r); RenderSystem.OnRendererChanged(r); return; }
+            var a = c as Animator; if (a != null) { Animator.s_All.Add(a); AnimationSystem.MarkAnimatorsDirty(); return; }
+            var col = c as Collider2D; if (col != null) { Collider2D.s_All.Add(col); Physics2DSystem.MarkStructureDirty(); return; }
+            var rb = c as Rigidbody2D; if (rb != null) { rb.transform.InvalidateBodyAttachments(); Rigidbody2D.s_All.Add(rb); Physics2DSystem.MarkStructureDirty(); return; }
             var hj = c as HingeJoint2D; if (hj != null) { HingeJoint2D.s_All.Add(hj); return; }
             var cam = c as Camera; if (cam != null) { Camera.s_All.Add(cam); return; }
             var cv = c as Canvas; if (cv != null) { Canvas.s_All.Add(cv); return; }
@@ -819,8 +821,9 @@ namespace KNL
         {
             if (ReferenceEquals(o, null) || o.m_Destroyed) return;
             pruneNeeded = true;
+            bool touchPhys = false, touchAnim = false;
             var destroyedBody = o as Rigidbody2D;
-            if (destroyedBody != null) destroyedBody.transform.InvalidateBodyAttachments();
+            if (destroyedBody != null) { destroyedBody.transform.InvalidateBodyAttachments(); touchPhys = true; }
             var go = o as GameObject;
             if (go != null)
             {
@@ -829,6 +832,8 @@ namespace KNL
                 {
                     var mb = c as MonoBehaviour;
                     if (mb != null) Lifecycle.OnDestroyed(mb);
+                    if (c is Collider2D || c is Rigidbody2D) touchPhys = true;
+                    else if (c is Animator) touchAnim = true;
                     c.m_Destroyed = true;
                 }
                 if (go.m_Transform.m_Parent != null) go.m_Transform.m_Parent.m_Children.Remove(go.m_Transform);
@@ -839,9 +844,14 @@ namespace KNL
             {
                 var mb = comp as MonoBehaviour;
                 if (mb != null) Lifecycle.OnDestroyed(mb);
+                if (comp is Collider2D || comp is Rigidbody2D || mb != null) touchPhys = true;
+                else if (comp is Animator) touchAnim = true;
                 comp.m_GameObject.m_Components.Remove(comp);
+                comp.m_GameObject.m_PhysicsMaskValid = false;
             }
             o.m_Destroyed = true;
+            if (touchPhys) Physics2DSystem.MarkStructureDirty();
+            if (touchAnim) AnimationSystem.MarkAnimatorsDirty();
         }
         static bool pruneNeeded;
         public static void FlushDestroyed()
@@ -871,11 +881,38 @@ namespace KNL
             foreach (var g in SceneObjects) if (g.transform.root == root.transform) g.m_Scene = PersistentScene;
         }
         public static bool IsPersistent(GameObject g) { return g.m_Scene != null && g.m_Scene.persistent; }
-        public static void OnActiveChanged(GameObject go) { go.m_Transform.InvalidateBodyAttachments(true); Lifecycle.OnActiveChanged(go); }
-        public static void OnBehaviourEnabledChanged(Behaviour b) { Lifecycle.OnBehaviourEnabledChanged(b); }
+        static void NotifySubtreeChanged(GameObject go, ref bool phys, ref bool anim)
+        {
+            var comps = go.m_Components;
+            int n = comps.Count;
+            for (int i = 0; i < n; i++)
+            {
+                var c = comps[i];
+                if (c is Renderer) RenderSystem.OnRendererChanged((Renderer)c);
+                else if (c is Collider2D || c is Rigidbody2D) phys = true;
+                else if (c is Animator) anim = true;
+            }
+            var children = go.m_Transform.m_Children;
+            int cn = children.Count;
+            for (int i = 0; i < cn; i++) NotifySubtreeChanged(children[i].m_GameObject, ref phys, ref anim);
+        }
+        public static void OnActiveChanged(GameObject go)
+        {
+            go.m_Transform.InvalidateBodyAttachments(true);
+            bool phys = false, anim = false;
+            NotifySubtreeChanged(go, ref phys, ref anim);
+            if (phys) Physics2DSystem.MarkStructureDirty();
+            if (anim) AnimationSystem.MarkAnimatorsDirty();
+            Lifecycle.OnActiveChanged(go);
+        }
+        public static void OnBehaviourEnabledChanged(Behaviour b) { if (b is Collider2D) Physics2DSystem.MarkStructureDirty(); else if (b is Animator) AnimationSystem.MarkAnimatorsDirty(); Lifecycle.OnBehaviourEnabledChanged(b); }
         public static void OnParentChanged(Transform t)
         {
             t.InvalidateBodyAttachments(true);
+            bool phys = false, anim = false;
+            NotifySubtreeChanged(t.gameObject, ref phys, ref anim);
+            if (phys) Physics2DSystem.MarkStructureDirty();
+            if (anim) AnimationSystem.MarkAnimatorsDirty();
             Lifecycle.OnActiveChanged(t.gameObject);
         }
     }

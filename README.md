@@ -2,7 +2,7 @@
 
 Build your kingdom on OnionOS. Bring the files from your own PC copy of **Kingdom: New Lands**.
 
-**Version: 1.1.0** · [📦 Downloads](https://github.com/devarshi16/kingdom-miyoo/releases) · [🐛 Report an issue](https://github.com/devarshi16/kingdom-miyoo/issues)
+**Version: 1.2.0** · [📦 Downloads](https://github.com/devarshi16/kingdom-miyoo/releases) · [🐛 Report an issue](https://github.com/devarshi16/kingdom-miyoo/issues)
 
 ## 🎮 Player installation
 
@@ -59,7 +59,8 @@ Tell me when it is ready to launch from Ports.
 | Gallop | B / L / R |
 | Pause menu | Start |
 | Confirm / Back | A / B or Select |
-| Emergency exit to Onion | Menu + Start — use the game's save option first |
+| Save + Quit | Miyoo (center Menu) button |
+| Emergency exit to Onion | Menu + Start (exits immediately without saving) |
 
 ## 💾 Saves and updates
 
@@ -77,7 +78,7 @@ Kingdom: New Lands belongs to Noio and Raw Fury. This independent port is not en
 
 ## 💻 Command-line alternative — for avoiding on-device setup
 
-Prepare the files on your PC instead. Extract the **complete release ZIP** to a writable folder and open a terminal there. You need **Python 3.11**, **FFmpeg** on PATH and internet for the initial dependencies.
+Prepare the files on your PC instead. Clone or download this repository, extract the release ZIP's `Roms` folder into it (or onto your SD card first), and run `prepare_data.py` with **Python 3.11** and **FFmpeg**:
 
 **Linux / macOS:**
 

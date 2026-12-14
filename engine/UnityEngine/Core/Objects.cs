@@ -158,12 +158,24 @@ namespace UnityEngine
 
         public Transform transform { get { return m_Transform; } }
         public GameObject gameObject { get { return this; } }
-        public int layer { get { return m_Layer; } set { m_Layer = value; } }
+        public int layer
+        {
+            get { return m_Layer; }
+            set
+            {
+                if (m_Layer == value) return;
+                m_Layer = value;
+                KNL.RenderSystem.OnLayerChanged(this);
+                for (int i = 0; i < m_Components.Count; i++)
+                    if (m_Components[i] is Collider2D) { KNL.Physics2DSystem.MarkStructureDirty(); break; }
+            }
+        }
         public string tag { get { return m_Tag; } set { m_Tag = value; } }
         public bool CompareTag(string t) { return m_Tag == t; }
         public bool activeSelf { get { return m_IsActive; } }
 
         internal static int s_ActiveTopologyVersion = 1;
+        internal static int s_ReparentVersion = 1;
         internal static int NewPass() { return s_ActiveTopologyVersion; }
         internal bool c_ActiveValid; bool c_Active;
         public bool activeInHierarchy
@@ -334,7 +346,7 @@ namespace UnityEngine
         Vector3 m_PositionValue;
         Quaternion m_RotationValue = Quaternion.identity;
         Vector3 m_ScaleValue = Vector3.one;
-        bool c_WorldDirty = true;
+        internal bool c_WorldDirty = true;
         internal Vector3 m_LocalPosition
         {
             get { return m_PositionValue; }
@@ -381,13 +393,17 @@ namespace UnityEngine
         // A local write dirties this subtree, rather than forcing unrelated static forest
         // transforms to revalidate after every moving body/cloud/animation anywhere in the map.
         // An already-dirty node's descendants are dirty too, so repeated writes are cheap.
-        Vector3 c_Pos, c_Scale; Quaternion c_Rot; Transform c_Parent; int c_ParentStamp; bool c_Valid, c_InvValid;
+        Vector3 c_Pos, c_Scale; Quaternion c_Rot; Transform c_Parent; int c_ParentStamp; internal bool c_Valid; bool c_InvValid;
         Matrix4x4 c_World, c_Inv;
         internal int m_Stamp;
+        internal bool m_HasChunkedRenderer;
+        internal bool m_HasStaticCollider;
         static int s_Stamp;
-        internal void ResetMatrixCache() { c_Valid = c_InvValid = false; c_WorldDirty = true; }
+        internal void ResetMatrixCache() { c_Valid = c_InvValid = false; c_WorldDirty = true; m_HasChunkedRenderer = false; m_HasStaticCollider = false; }
         void MarkWorldDirty()
         {
+            if (m_HasChunkedRenderer) { m_HasChunkedRenderer = false; KNL.RenderSystem.OnTransformDirty(m_GameObject); }
+            if (m_HasStaticCollider) { m_HasStaticCollider = false; KNL.Physics2DSystem.MarkStaticColliderMoved(); }
             if (c_WorldDirty) return;
             c_WorldDirty = true;
             for (int i = 0; i < m_Children.Count; i++) m_Children[i].MarkWorldDirty();
@@ -452,6 +468,7 @@ namespace UnityEngine
             if (p == m_Parent) return;
             MarkWorldDirty();
             GameObject.s_ActiveTopologyVersion++;
+            GameObject.s_ReparentVersion++;
             Vector3 wp = position; Quaternion wr = rotation; Vector3 ws = lossyScale;
             if (m_Parent != null) m_Parent.m_Children.Remove(this);
             m_Parent = p;
@@ -605,7 +622,7 @@ namespace UnityEngine
         internal bool m_RendererEnabled = true;
         internal Material[] m_Materials = new Material[0];
         internal int m_SortingOrder, m_SortingLayerID;
-        public bool enabled { get { return m_RendererEnabled; } set { m_RendererEnabled = value; } }
+        public bool enabled { get { return m_RendererEnabled; } set { if (m_RendererEnabled == value) return; m_RendererEnabled = value; KNL.RenderSystem.OnRendererChanged(this); } }
         public bool isVisible { get { return m_RendererEnabled && m_GameObject != null && m_GameObject.activeInHierarchy; } }
         public int sortingOrder { get { return m_SortingOrder; } set { m_SortingOrder = value; } }
         public int sortingLayerID { get { return m_SortingLayerID; } set { m_SortingLayerID = value; } }
@@ -644,13 +661,16 @@ namespace UnityEngine
         internal bool m_RenderBoundsFlipX, m_RenderBoundsFlipY;
         internal float m_RenderOriginX, m_RenderOriginY;
         internal float m_RenderCenterX, m_RenderCenterY, m_RenderHalfX, m_RenderHalfY;
+        internal bool m_InStaticChunk;
+        internal bool m_InDynamicList;
+        internal int m_VisitStamp;
         internal Sprite m_Sprite;
         internal Color m_Color = Color.white;
         internal bool m_FlipX, m_FlipY;
-        public Sprite sprite { get { return m_Sprite; } set { m_Sprite = value; } }
+        public Sprite sprite { get { return m_Sprite; } set { if (ReferenceEquals(m_Sprite, value)) return; m_Sprite = value; if (m_InStaticChunk) KNL.RenderSystem.DemoteSprite(this); } }
         public Color color { get { return m_Color; } set { m_Color = value; } }
-        public bool flipX { get { return m_FlipX; } set { m_FlipX = value; } }
-        public bool flipY { get { return m_FlipY; } set { m_FlipY = value; } }
+        public bool flipX { get { return m_FlipX; } set { if (m_FlipX == value) return; m_FlipX = value; if (m_InStaticChunk) KNL.RenderSystem.DemoteSprite(this); } }
+        public bool flipY { get { return m_FlipY; } set { if (m_FlipY == value) return; m_FlipY = value; if (m_InStaticChunk) KNL.RenderSystem.DemoteSprite(this); } }
     }
 
     public sealed partial class MeshRenderer { }
@@ -779,15 +799,41 @@ namespace UnityEngine
     {
         internal readonly Dictionary<string, Color> colors = new Dictionary<string, Color>();
         internal readonly Dictionary<string, float> floats = new Dictionary<string, float>();
-        public void SetColor(string n, Color c) { colors[n] = c; }
-        public void SetFloat(string n, float f) { floats[n] = f; }
-        public void Clear() { colors.Clear(); floats.Clear(); }
+        internal bool hasOverlay, hasRecolorA, hasRecolorB, hasAmbientResponse;
+        internal Color overlay, recolorA, recolorB;
+        internal float ambientResponse;
+        public void SetColor(string n, Color c)
+        {
+            colors[n] = c;
+            if (n == "_Overlay") { hasOverlay = true; overlay = c; }
+            else if (n == "_RecolorA") { hasRecolorA = true; recolorA = c; }
+            else if (n == "_RecolorB") { hasRecolorB = true; recolorB = c; }
+        }
+        public void SetFloat(string n, float f)
+        {
+            floats[n] = f;
+            if (n == "_AmbientResponse") { hasAmbientResponse = true; ambientResponse = f; }
+        }
+        public void Clear()
+        {
+            colors.Clear(); floats.Clear();
+            hasOverlay = hasRecolorA = hasRecolorB = hasAmbientResponse = false;
+        }
         public Color GetColor(string n) { Color c; return colors.TryGetValue(n, out c) ? c : new Color(0, 0, 0, 0); }
         public float GetFloat(string n) { float f; return floats.TryGetValue(n, out f) ? f : 0f; }
         public Color GetColor(int id) { return GetColor(Shader.NameOf(id)); }
         public float GetFloat(int id) { return GetFloat(Shader.NameOf(id)); }
         public bool isEmpty { get { return colors.Count == 0 && floats.Count == 0; } }
-        internal void CopyTo(MaterialPropertyBlock o) { o.Clear(); foreach (var kv in colors) o.colors[kv.Key] = kv.Value; foreach (var kv in floats) o.floats[kv.Key] = kv.Value; }
+        internal void CopyTo(MaterialPropertyBlock o)
+        {
+            o.Clear();
+            foreach (var kv in colors) o.colors[kv.Key] = kv.Value;
+            foreach (var kv in floats) o.floats[kv.Key] = kv.Value;
+            o.hasOverlay = hasOverlay; o.overlay = overlay;
+            o.hasRecolorA = hasRecolorA; o.recolorA = recolorA;
+            o.hasRecolorB = hasRecolorB; o.recolorB = recolorB;
+            o.hasAmbientResponse = hasAmbientResponse; o.ambientResponse = ambientResponse;
+        }
     }
 
     public sealed partial class Camera

@@ -11,13 +11,36 @@ namespace KNL
 {
     public static class VisualQuality
     {
-        static bool configured, lite;
+        static bool configured, lite, staticCoins;
         // The launcher's environment is process configuration. Renderer hot loops read this
         // cached flag; developer tools changing it in-process must explicitly refresh it.
         public static bool Lite { get { if (!configured) Refresh(); return lite; } }
+        public static bool StaticCoins { get { if (!configured) Refresh(); return staticCoins; } }
         public static void Refresh() {
             lite = string.Equals(Environment.GetEnvironmentVariable("KNL_VISUALS"), "lite", StringComparison.OrdinalIgnoreCase);
+            string coinsEnv = Environment.GetEnvironmentVariable("KNL_STATIC_COINS");
+            if (string.IsNullOrEmpty(coinsEnv)) staticCoins = lite;
+            else staticCoins = !(coinsEnv == "0" || string.Equals(coinsEnv, "false", StringComparison.OrdinalIgnoreCase) || string.Equals(coinsEnv, "off", StringComparison.OrdinalIgnoreCase));
             configured = true;
+        }
+
+        static bool IsPureSpriteSpinController(Animator anim)
+        {
+            if (anim == null || anim.m_Controller == null) return false;
+            var data = anim.m_Controller.Data;
+            if (data == null || data.behaviours.Count != 0 || data.layers.Count != 1) return false;
+            var layer = data.layers[0];
+            if (layer.any.Count != 0 || layer.states.Count != 1) return false;
+            var st = layer.states[0];
+            if (st.transitions.Count != 0 || st.behaviours.Count != 0 || st.blendClips.Count != 0) return false;
+            if (st.clipIndex < 0 || st.clipIndex >= data.clips.Count) return false;
+            var clip = anim.m_Controller.Remap(data.clips[st.clipIndex]);
+            if (clip == null) return false;
+            if (clip.m_Data == null) World.EnsureClip(clip);
+            var cd = clip.m_Data;
+            if (cd == null || cd.events.Count != 0 || cd.bindings.Count != 1) return false;
+            var b = cd.bindings[0];
+            return b.typeID == 212 && b.pptr;
         }
 
         // The shipped main scene has dedicated decorative cloud controllers (160
@@ -27,9 +50,18 @@ namespace KNL
         public static void BeforeAwake(MonoBehaviour mb)
         {
             LiteWeather.Observe(mb);
-            if (!Lite || mb == null || mb.GetType().FullName != "CloudController") return;
+            if (mb == null || mb.gameObject == null) return;
+            string typeName = mb.GetType().FullName;
+            if (StaticCoins && typeName == "Coin")
+            {
+                var anim = mb.gameObject.GetComponent<Animator>();
+                if (anim != null && anim.m_Enabled && (anim.m_Controller == null || IsPureSpriteSpinController(anim)))
+                    anim.enabled = false;
+                return;
+            }
+            if (!Lite || typeName != "CloudController") return;
             var max = mb.GetType().GetField("maxClouds", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-            if (max == null || max.FieldType != typeof(int) || mb.gameObject == null) return;
+            if (max == null || max.FieldType != typeof(int)) return;
             int cap;
             switch (mb.gameObject.name)
             {

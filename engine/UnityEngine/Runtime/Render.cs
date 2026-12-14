@@ -25,6 +25,7 @@ namespace KNL
         [DllImport(Lib)] public static extern long knl_tex_bytes();
         [DllImport(Lib)] public static extern void knl_draw_quad(int tex, float x0, float y0, float x1, float y1, float x3, float y3, float u0, float v0, float u1, float v1, float u3, float v3, uint rgba, int flags, int cx0, int cy0, int cx1, int cy1);
         [DllImport(Lib)] public static extern void knl_draw_lit(int tex, float a, float b, float c, float d, float tx, float ty, uint tint, int[] mul12, int[] add3, uint recA, uint recB, int flags);
+        [DllImport(Lib)] public static extern void knl_draw_lit_flat(int tex, float a, float b, float c, float d, float tx, float ty, uint tint, int mr, int mg, int mb, int ar, int ag, int ab, uint recA, uint recB, int flags);
         [DllImport(Lib)] public static extern void knl_quad_gradient(float x0, float y0, float x1, float y1, uint c00, uint c10, uint c01, uint c11, int mode);
         [DllImport(Lib)] public static extern void knl_stats(out int sprites, out int pixels);
         [DllImport(Lib)] public static extern void knl_reflect(int y0, int y1, float scale, uint tint, float t, float amp);
@@ -34,6 +35,7 @@ namespace KNL
         [DllImport(Lib)] public static extern float knl_draw_ms();
         [DllImport(Lib)] public static extern float knl_flip_ms();
         [DllImport(Lib)] public static extern uint knl_buttons();
+        [DllImport(Lib)] public static extern int knl_take_menu_tap();
         [DllImport(Lib)] public static extern uint knl_ticks_ms();
     }
 
@@ -286,6 +288,222 @@ namespace KNL
             sr.m_RenderBoundsFlipX = sr.m_FlipX; sr.m_RenderBoundsFlipY = sr.m_FlipY;
         }
 
+        static int s_RenderersVersion = 1, s_BuiltRenderersVersion = -1;
+        static int s_BuiltMainMask = int.MinValue, s_BuiltIcMask = int.MinValue, s_BuiltReflMask = int.MinValue;
+        static int s_NewSinceBucket;
+        static bool s_BuiltLite, s_MeshesDirty = true, s_ReflectDirty = true;
+        const float ChunkInvSize = 0.25f; // 4 world units per horizontal chunk
+        static readonly Dictionary<int, List<SpriteRenderer>> s_StaticChunks = new Dictionary<int, List<SpriteRenderer>>();
+        static readonly List<SpriteRenderer> s_StaticChunkedList = new List<SpriteRenderer>();
+        static readonly List<SpriteRenderer> s_DynamicSprites = new List<SpriteRenderer>();
+        static readonly List<SpriteRenderer> s_UiSprites = new List<SpriteRenderer>();
+        static readonly List<SpriteRenderer> s_ReflectSprites = new List<SpriteRenderer>();
+        static readonly List<MeshRenderer> s_ActiveMeshes = new List<MeshRenderer>();
+        static int s_VisitPass;
+
+        public static void MarkRenderersDirty() { unchecked { s_RenderersVersion++; } s_MeshesDirty = true; s_ReflectDirty = true; }
+
+        internal static void OnRendererChanged(Renderer r)
+        {
+            if (r == null || r.m_Destroyed) return;
+            if (s_BuiltRenderersVersion == -1) return;
+            var sr = r as SpriteRenderer;
+            if (sr != null)
+            {
+                if (!sr.m_InStaticChunk && !sr.m_InDynamicList)
+                {
+                    sr.m_InDynamicList = true;
+                    s_DynamicSprites.Add(sr);
+                    s_NewSinceBucket++;
+                }
+                if (!s_BuiltLite) s_ReflectDirty = true;
+                return;
+            }
+            if (r is MeshRenderer) s_MeshesDirty = true;
+        }
+
+        internal static void OnLayerChanged(GameObject go)
+        {
+            if (go == null || s_BuiltRenderersVersion == -1) return;
+            var comps = go.m_Components;
+            int n = comps.Count;
+            for (int i = 0; i < n; i++)
+            {
+                var r = comps[i] as Renderer;
+                if (r == null) continue;
+                var sr = r as SpriteRenderer;
+                if (sr != null)
+                {
+                    if (sr.m_InStaticChunk) DemoteSprite(sr);
+                    else if (!sr.m_InDynamicList) { sr.m_InDynamicList = true; s_DynamicSprites.Add(sr); }
+                    if (!s_BuiltLite) s_ReflectDirty = true;
+                }
+                else if (r is MeshRenderer) s_MeshesDirty = true;
+            }
+        }
+
+        internal static void DemoteSprite(SpriteRenderer sr)
+        {
+            if (sr == null || !sr.m_InStaticChunk) return;
+            sr.m_InStaticChunk = false;
+            if (!sr.m_InDynamicList)
+            {
+                sr.m_InDynamicList = true;
+                s_DynamicSprites.Add(sr);
+            }
+        }
+
+        internal static void OnTransformDirty(GameObject go)
+        {
+            if (go == null) return;
+            var comps = go.m_Components;
+            for (int i = 0; i < comps.Count; i++)
+            {
+                var sr = comps[i] as SpriteRenderer;
+                if (sr != null && sr.m_InStaticChunk) DemoteSprite(sr);
+            }
+        }
+
+        static int ChunkOf(float x) { return (int)Mathf.Floor(x * ChunkInvSize); }
+
+        static void RebuildBuckets(Camera mainCam, Camera ic, bool hasIc, Camera reflectionCamera, bool lite)
+        {
+            for (int i = 0; i < s_StaticChunkedList.Count; i++)
+            {
+                var old = s_StaticChunkedList[i];
+                old.m_InStaticChunk = false;
+                if (old.m_GameObject != null && old.m_GameObject.m_Transform != null)
+                    old.m_GameObject.m_Transform.m_HasChunkedRenderer = false;
+            }
+            s_StaticChunkedList.Clear();
+            for (int i = 0; i < s_DynamicSprites.Count; i++) s_DynamicSprites[i].m_InDynamicList = false;
+            foreach (var kv in s_StaticChunks) kv.Value.Clear();
+            s_DynamicSprites.Clear();
+            s_UiSprites.Clear();
+            s_ReflectSprites.Clear();
+            s_ActiveMeshes.Clear();
+
+            var all = Renderer.s_All;
+            int count = all.Count;
+            for (int i = 0; i < count; i++)
+            {
+                var r = all[i];
+                if (r == null || r.m_Destroyed) continue;
+                var g = r.m_GameObject;
+                if (g == null || g.m_Destroyed) continue;
+                if (!r.m_RendererEnabled || !g.activeInHierarchy) continue;
+                bool mainLayer = CameraIncludesLayer(mainCam, g.m_Layer);
+                bool interfaceLayer = hasIc && CameraIncludesLayer(ic, g.m_Layer);
+                if (!mainLayer && !interfaceLayer)
+                {
+                    var reflected = r as SpriteRenderer;
+                    if (!lite && reflectionCamera != null && CameraIncludesLayer(reflectionCamera, g.m_Layer) && reflected != null)
+                        s_ReflectSprites.Add(reflected);
+                    continue;
+                }
+                var sr = r as SpriteRenderer;
+                if (sr != null)
+                {
+                    if (interfaceLayer && !mainLayer) { s_UiSprites.Add(sr); continue; }
+                    var sd = sr.m_Sprite != null ? sr.m_Sprite.data : null;
+                    if (sd == null) { sr.m_InDynamicList = true; s_DynamicSprites.Add(sr); continue; }
+                    var tr = g.m_Transform;
+                    PrepareSpriteBounds(sr, tr, sd);
+                    int c0 = ChunkOf(sr.m_RenderCenterX - sr.m_RenderHalfX);
+                    int c1 = ChunkOf(sr.m_RenderCenterX + sr.m_RenderHalfX);
+                    if (c1 - c0 <= 3)
+                    {
+                        sr.m_InStaticChunk = true;
+                        tr.m_HasChunkedRenderer = true;
+                        s_StaticChunkedList.Add(sr);
+                        for (int ch = c0; ch <= c1; ch++)
+                        {
+                            List<SpriteRenderer> bucket;
+                            if (!s_StaticChunks.TryGetValue(ch, out bucket)) s_StaticChunks[ch] = bucket = new List<SpriteRenderer>();
+                            bucket.Add(sr);
+                        }
+                    }
+                    else
+                    {
+                        sr.m_InDynamicList = true;
+                        s_DynamicSprites.Add(sr);
+                    }
+                    continue;
+                }
+                var mr = r as MeshRenderer;
+                if (mr != null && mainLayer) s_ActiveMeshes.Add(mr);
+            }
+            s_BuiltRenderersVersion = s_RenderersVersion;
+            s_BuiltMainMask = mainCam != null ? mainCam.cullingMask : -1;
+            s_BuiltIcMask = hasIc ? ic.cullingMask : 0;
+            s_BuiltReflMask = reflectionCamera != null ? reflectionCamera.cullingMask : 0;
+            s_BuiltLite = lite;
+            s_MeshesDirty = false;
+            s_ReflectDirty = false;
+            s_NewSinceBucket = 0;
+        }
+
+        static void RebuildMeshes(Camera mainCam)
+        {
+            s_ActiveMeshes.Clear();
+            var all = Renderer.s_All;
+            int count = all.Count;
+            for (int i = 0; i < count; i++)
+            {
+                var mr = all[i] as MeshRenderer;
+                if (mr == null || mr.m_Destroyed || !mr.m_RendererEnabled) continue;
+                var g = mr.m_GameObject;
+                if (g == null || g.m_Destroyed || !g.activeInHierarchy) continue;
+                if (CameraIncludesLayer(mainCam, g.m_Layer)) s_ActiveMeshes.Add(mr);
+            }
+            s_MeshesDirty = false;
+        }
+
+        static void RebuildReflections(Camera mainCam, Camera ic, bool hasIc, Camera reflectionCamera)
+        {
+            s_ReflectSprites.Clear();
+            if (reflectionCamera != null)
+            {
+                var all = Renderer.s_All;
+                int count = all.Count;
+                for (int i = 0; i < count; i++)
+                {
+                    var sr = all[i] as SpriteRenderer;
+                    if (sr == null || sr.m_Destroyed || !sr.m_RendererEnabled) continue;
+                    var g = sr.m_GameObject;
+                    if (g == null || g.m_Destroyed || !g.activeInHierarchy) continue;
+                    if (CameraIncludesLayer(mainCam, g.m_Layer)) continue;
+                    if (hasIc && CameraIncludesLayer(ic, g.m_Layer)) continue;
+                    if (CameraIncludesLayer(reflectionCamera, g.m_Layer)) s_ReflectSprites.Add(sr);
+                }
+            }
+            s_ReflectDirty = false;
+        }
+
+        static void CollectMainSprite(SpriteRenderer sr, Vector3 cp, float halfW, float halfH, float viewHalfW, float viewHalfH, Camera ic, bool hasIc, Vector3 icPos, float icHalfW, float icHalfH)
+        {
+            if (sr.m_Destroyed || !sr.m_RendererEnabled || sr.m_Sprite == null || sr.m_Sprite.data == null) return;
+            var g = sr.m_GameObject;
+            if (g == null || g.m_Destroyed || !g.activeInHierarchy) return;
+            LastCandidates++;
+            var tr = g.m_Transform;
+            var sd = sr.m_Sprite.data;
+            PrepareSpriteBounds(sr, tr, sd);
+            float wx = sr.m_RenderOriginX, wy = sr.m_RenderOriginY;
+            bool mainLayer = CameraIncludesLayer(MainCamera, g.m_Layer);
+            bool mainView = mainLayer && Mathf.Abs(wx - cp.x) <= halfW + 8f && Mathf.Abs(wy - cp.y) <= halfH + 8f;
+            bool uiView = !mainView && hasIc && CameraIncludesLayer(ic, g.m_Layer) && Mathf.Abs(wx - icPos.x) <= icHalfW && Mathf.Abs(wy - icPos.y) <= icHalfH;
+            if (!mainView && !uiView) return;
+            var view = mainView ? cp : icPos;
+            if (Mathf.Abs(sr.m_RenderCenterX - view.x) > viewHalfW + sr.m_RenderHalfX
+                || Mathf.Abs(sr.m_RenderCenterY - view.y) > viewHalfH + sr.m_RenderHalfY) return;
+            var m = tr.localToWorldMatrix;
+            if (mainView)
+                items.Add(new Item { sr = sr, m = m, dist = m.m23 - cp.z, order = sr.m_SortingOrder, id = sr.m_InstanceID });
+            else
+                s_UiItems.Add(new Item { sr = sr, m = m, dist = m.m23 - icPos.z, order = sr.m_SortingOrder, id = sr.m_InstanceID });
+        }
+
         public static void RenderFrame()
         {
             long pt = Prof.Now();
@@ -304,80 +522,126 @@ namespace KNL
             if (hasIc) s_UiItems.Clear();
             s_ReflectionItems.Clear();
             Camera reflectionCamera = null;
-            foreach (var camera in Camera.s_All)
-                if (camera != null && !camera.m_Destroyed && camera.m_GameObject != null && camera.gameObject.activeInHierarchy
-                    && camera.gameObject.name == "Reflection Camera") { reflectionCamera = camera; break; }
+            bool lite = VisualQuality.Lite;
+            if (!lite)
+            {
+                var cams = Camera.s_All;
+                for (int i = 0; i < cams.Count; i++)
+                {
+                    var camera = cams[i];
+                    if (camera != null && !camera.m_Destroyed && camera.m_GameObject != null && camera.gameObject.activeInHierarchy
+                        && camera.gameObject.name == "Reflection Camera") { reflectionCamera = camera; break; }
+                }
+            }
+
+            int mainMask = MainCamera != null ? MainCamera.cullingMask : -1;
+            int icMask = hasIc ? ic.cullingMask : 0;
+            int reflMask = reflectionCamera != null ? reflectionCamera.cullingMask : 0;
+            // Re-bucket only on explicit dirty, camera/mode change, or after bulk level generation (>256 brand-new sprites).
+            if (s_BuiltRenderersVersion != s_RenderersVersion
+                || s_BuiltMainMask != mainMask || s_BuiltIcMask != icMask || s_BuiltReflMask != reflMask || s_BuiltLite != lite
+                || s_NewSinceBucket >= 256)
+                RebuildBuckets(MainCamera, ic, hasIc, reflectionCamera, lite);
+            else
+            {
+                if (s_MeshesDirty) RebuildMeshes(MainCamera);
+                if (!lite && s_ReflectDirty) RebuildReflections(MainCamera, ic, hasIc, reflectionCamera);
+            }
 
             items.Clear();
             LastCandidates = 0;
-            var all = Renderer.s_All;
-            int count = all.Count;
-            for (int i = 0; i < count; i++)
+            int visit = ++s_VisitPass;
+            int c0 = ChunkOf(cp.x - viewHalfW);
+            int c1 = ChunkOf(cp.x + viewHalfW);
+            for (int ch = c0; ch <= c1; ch++)
             {
-                var r = all[i];
-                if (r == null || r.m_Destroyed || !r.m_RendererEnabled) continue;
-                var g = r.m_GameObject;
-                if (g == null || g.m_Destroyed || !g.activeInHierarchy) continue;
-                bool mainLayer = CameraIncludesLayer(MainCamera, g.m_Layer);
-                bool interfaceLayer = hasIc && CameraIncludesLayer(ic, g.m_Layer);
-                if (!mainLayer && !interfaceLayer)
+                List<SpriteRenderer> bucket;
+                if (!s_StaticChunks.TryGetValue(ch, out bucket)) continue;
+                int bcount = bucket.Count;
+                for (int i = 0; i < bcount; i++)
                 {
-                    // The shipped reflection camera has its own layer (including torch
-                    // highlights). Drawing those sprites through the main camera creates
-                    // a bright streak above the water, beneath the torch itself.
-                    var reflected = r as SpriteRenderer;
-                    if (!VisualQuality.Lite && reflectionCamera != null && CameraIncludesLayer(reflectionCamera, g.m_Layer)
-                        && reflected != null && reflected.m_Sprite != null && reflected.m_Sprite.data != null)
-                    {
-                        var matrix = reflected.transform.localToWorldMatrix;
-                        s_ReflectionItems.Add(new Item { sr = reflected, m = matrix, dist = matrix.m23 - cp.z, order = reflected.m_SortingOrder, id = reflected.m_InstanceID });
-                    }
-                    continue;
-                }
-
-                var sr = r as SpriteRenderer;
-                if (sr != null)
-                {
-                    if (sr.m_Sprite == null || sr.m_Sprite.data == null) continue;
+                    var sr = bucket[i];
+                    if (!sr.m_InStaticChunk || sr.m_VisitStamp == visit || sr.m_Destroyed || !sr.m_RendererEnabled) continue;
+                    var g = sr.m_GameObject;
+                    if (g == null || g.m_Destroyed || !g.activeInHierarchy) continue;
+                    sr.m_VisitStamp = visit;
                     LastCandidates++;
-                    var tr = sr.transform;
-                    if (tr.m_Parent == null)
+                    // Static chunked sprites have verified cached bounds and valid world matrix.
+                    if (Mathf.Abs(sr.m_RenderOriginX - cp.x) > halfW + 8f || Mathf.Abs(sr.m_RenderOriginY - cp.y) > halfH + 8f) continue;
+                    if (Mathf.Abs(sr.m_RenderCenterX - cp.x) > viewHalfW + sr.m_RenderHalfX
+                        || Mathf.Abs(sr.m_RenderCenterY - cp.y) > viewHalfH + sr.m_RenderHalfY) continue;
+                    var m = g.m_Transform.localToWorldMatrix;
+                    items.Add(new Item { sr = sr, m = m, dist = m.m23 - cp.z, order = sr.m_SortingOrder, id = sr.m_InstanceID });
+                }
+            }
+            if (hasIc)
+            {
+                int ic0 = ChunkOf(icPos.x - viewHalfW);
+                int ic1 = ChunkOf(icPos.x + viewHalfW);
+                int uiVisit = ++s_VisitPass;
+                for (int ch = ic0; ch <= ic1; ch++)
+                {
+                    List<SpriteRenderer> bucket;
+                    if (!s_StaticChunks.TryGetValue(ch, out bucket)) continue;
+                    int bcount = bucket.Count;
+                    for (int i = 0; i < bcount; i++)
                     {
-                        float px = tr.m_LocalPosition.x, py = tr.m_LocalPosition.y;
-                        bool nearMain = Mathf.Abs(px - cp.x) <= halfW + 8f && Mathf.Abs(py - cp.y) <= halfH + 8f;
-                        bool nearIc = hasIc && Mathf.Abs(px - icPos.x) <= icHalfW && Mathf.Abs(py - icPos.y) <= icHalfH;
-                        if (!nearMain && !nearIc) continue;
-                    }
-                    var sd = sr.m_Sprite.data;
-                    PrepareSpriteBounds(sr, tr, sd);
-                    float wx = sr.m_RenderOriginX, wy = sr.m_RenderOriginY;
-                    bool mainView = mainLayer && Mathf.Abs(wx - cp.x) <= halfW + 8f && Mathf.Abs(wy - cp.y) <= halfH + 8f;
-                    bool uiView = !mainView && interfaceLayer && Mathf.Abs(wx - icPos.x) <= icHalfW && Mathf.Abs(wy - icPos.y) <= icHalfH;
-                    if (!mainView && !uiView) continue;
-                    // Cull the actual transformed image before sorting/copying Items or entering
-                    // DrawSprite. A one-pixel guard makes rounding at the view edge conservative.
-                    var view = mainView ? cp : icPos;
-                    if (Mathf.Abs(sr.m_RenderCenterX - view.x) > viewHalfW + sr.m_RenderHalfX
-                        || Mathf.Abs(sr.m_RenderCenterY - view.y) > viewHalfH + sr.m_RenderHalfY) continue;
-                    var m = tr.localToWorldMatrix;
-                    if (mainView)
-                    {
-                        items.Add(new Item { sr = sr, m = m, dist = m.m23 - cp.z, order = sr.m_SortingOrder, id = sr.m_InstanceID });
-                    }
-                    else
-                    {
+                        var sr = bucket[i];
+                        if (!sr.m_InStaticChunk || sr.m_VisitStamp == uiVisit || sr.m_Destroyed || !sr.m_RendererEnabled) continue;
+                        var g = sr.m_GameObject;
+                        if (g == null || g.m_Destroyed || !g.activeInHierarchy) continue;
+                        if (!CameraIncludesLayer(ic, g.m_Layer)) continue;
+                        sr.m_VisitStamp = uiVisit;
+                        if (Mathf.Abs(sr.m_RenderOriginX - cp.x) <= halfW + 8f && Mathf.Abs(sr.m_RenderOriginY - cp.y) <= halfH + 8f) continue;
+                        if (Mathf.Abs(sr.m_RenderOriginX - icPos.x) > icHalfW || Mathf.Abs(sr.m_RenderOriginY - icPos.y) > icHalfH) continue;
+                        if (Mathf.Abs(sr.m_RenderCenterX - icPos.x) > viewHalfW + sr.m_RenderHalfX
+                            || Mathf.Abs(sr.m_RenderCenterY - icPos.y) > viewHalfH + sr.m_RenderHalfY) continue;
+                        var m = g.m_Transform.localToWorldMatrix;
                         s_UiItems.Add(new Item { sr = sr, m = m, dist = m.m23 - icPos.z, order = sr.m_SortingOrder, id = sr.m_InstanceID });
                     }
-                    continue;
                 }
+            }
+            int dcount = s_DynamicSprites.Count;
+            for (int i = 0; i < dcount; i++)
+                CollectMainSprite(s_DynamicSprites[i], cp, halfW, halfH, viewHalfW, viewHalfH, ic, hasIc, icPos, icHalfW, icHalfH);
 
-                var mr = r as MeshRenderer;
-                if (mr != null)
+            if (hasIc)
+            {
+                int ucount = s_UiSprites.Count;
+                for (int i = 0; i < ucount; i++)
                 {
-                    if (!mainLayer) continue;
-                    var mm = mr.transform.localToWorldMatrix;
-                    items.Add(new Item { mr = mr, m = mm, dist = mm.m23 - cp.z, order = mr.m_SortingOrder, id = mr.m_InstanceID });
+                    var sr = s_UiSprites[i];
+                    if (sr.m_Destroyed || !sr.m_RendererEnabled || sr.m_Sprite == null || sr.m_Sprite.data == null) continue;
+                    var g = sr.m_GameObject;
+                    if (g == null || g.m_Destroyed || !g.activeInHierarchy) continue;
+                    LastCandidates++;
+                    var tr = g.m_Transform;
+                    PrepareSpriteBounds(sr, tr, sr.m_Sprite.data);
+                    if (Mathf.Abs(sr.m_RenderOriginX - icPos.x) > icHalfW || Mathf.Abs(sr.m_RenderOriginY - icPos.y) > icHalfH) continue;
+                    if (Mathf.Abs(sr.m_RenderCenterX - icPos.x) > viewHalfW + sr.m_RenderHalfX
+                        || Mathf.Abs(sr.m_RenderCenterY - icPos.y) > viewHalfH + sr.m_RenderHalfY) continue;
+                    var m = tr.localToWorldMatrix;
+                    s_UiItems.Add(new Item { sr = sr, m = m, dist = m.m23 - icPos.z, order = sr.m_SortingOrder, id = sr.m_InstanceID });
                 }
+            }
+            if (!lite && reflectionCamera != null)
+            {
+                int rcount = s_ReflectSprites.Count;
+                for (int i = 0; i < rcount; i++)
+                {
+                    var reflected = s_ReflectSprites[i];
+                    if (reflected.m_Destroyed || !reflected.m_RendererEnabled || reflected.m_Sprite == null || reflected.m_Sprite.data == null) continue;
+                    var matrix = reflected.m_GameObject.m_Transform.localToWorldMatrix;
+                    s_ReflectionItems.Add(new Item { sr = reflected, m = matrix, dist = matrix.m23 - cp.z, order = reflected.m_SortingOrder, id = reflected.m_InstanceID });
+                }
+            }
+            int mcount = s_ActiveMeshes.Count;
+            for (int i = 0; i < mcount; i++)
+            {
+                var mr = s_ActiveMeshes[i];
+                if (mr.m_Destroyed || !mr.m_RendererEnabled) continue;
+                var mm = mr.m_GameObject.m_Transform.localToWorldMatrix;
+                items.Add(new Item { mr = mr, m = mm, dist = mm.m23 - cp.z, order = mr.m_SortingOrder, id = mr.m_InstanceID });
             }
             pt = Prof.Add("render: collect + cull", pt);
             // Unity transparent queue: sorting layer (single 'Default' here), order in layer, then
@@ -428,21 +692,18 @@ namespace KNL
             float px = sd.pivot.x * sd.rect.width, py = sd.pivot.y * sd.rect.height;
             float sx = sr.m_FlipX ? -1f : 1f, sy = sr.m_FlipY ? -1f : 1f;
             float inv = 1f / sd.ppu;
-            // local positions of texel origin and unit steps
-            var o = new Vector3(sx * (sd.offX - px) * inv, sy * (sd.offY + sd.imgH - py) * inv, 0);
-            var du = new Vector3(sx * inv, 0, 0);
-            var dv = new Vector3(0, -sy * inv, 0);
-            var wo = m.MultiplyPoint3x4(o);
-            var wu = m.MultiplyVector(du);
-            var wv = m.MultiplyVector(dv);
-            // world -> framebuffer pixels (y down)
-            float tx = (wo.x - cp.x) * k + Width / 2f, ty = Height / 2f - (wo.y - cp.y) * k;
-            float a = wu.x * k, b = -wu.y * k, c = wv.x * k, d = -wv.y * k;
+            // Inline 2D transform of texel origin and basis vectors (avoids 3 Vector3s + 3 Matrix4x4 multiplies)
+            float ox = sx * (sd.offX - px) * inv, oy = sy * (sd.offY + sd.imgH - py) * inv;
+            float wox = m.m00 * ox + m.m01 * oy + m.m03;
+            float woy = m.m10 * ox + m.m11 * oy + m.m13;
+            float dux = sx * inv, dvy = -sy * inv;
+            float tx = (wox - cp.x) * k + Width * 0.5f, ty = Height * 0.5f - (woy - cp.y) * k;
+            float a = m.m00 * dux * k, b = -m.m10 * dux * k, c = m.m01 * dvy * k, d = -m.m11 * dvy * k;
             // Reject the actual transformed image before texture loading, material/light work and
             // P/Invoke. The broad collection margin intentionally includes many off-screen trees.
             float ax = a * sd.imgW, cy = c * sd.imgH, by = b * sd.imgW, dy = d * sd.imgH;
-            float minX = tx + Mathf.Min(0f, ax) + Mathf.Min(0f, cy), maxX = tx + Mathf.Max(0f, ax) + Mathf.Max(0f, cy);
-            float minY = ty + Mathf.Min(0f, by) + Mathf.Min(0f, dy), maxY = ty + Mathf.Max(0f, by) + Mathf.Max(0f, dy);
+            float minX = tx + (ax < 0f ? ax : 0f) + (cy < 0f ? cy : 0f), maxX = tx + (ax > 0f ? ax : 0f) + (cy > 0f ? cy : 0f);
+            float minY = ty + (by < 0f ? by : 0f) + (dy < 0f ? dy : 0f), maxY = ty + (by > 0f ? by : 0f) + (dy > 0f ? dy : 0f);
             if (maxX <= 0 || minX >= Width || maxY <= 0 || minY >= Height) return;
             int tex = sd.Texture;
             if (tex < 0) return;
@@ -452,9 +713,9 @@ namespace KNL
             if (!si.power)
             {
                 int mode = si.additive ? 1 : 0;
-                long tb = Prof.Now();
+                long tb = Prof.Level > 1 ? Prof.Now() : 0;
                 Native.knl_draw(tex, a, b, c, d, tx, ty, tint, mode);
-                Prof.Add("  sprite blit (C)", tb);
+                if (Prof.Level > 1) Prof.Add("  sprite blit (C)", tb);
                 return;
             }
             // Custom/PowerSprite2, evaluated once per sprite (D16):
@@ -463,12 +724,16 @@ namespace KNL
             var pb = sr.m_PropertyBlock;
             if (pb != null)
             {
-                Color cc; float ff;
-                if (pb.colors.TryGetValue("_Overlay", out cc)) ov = cc;
-                if (pb.colors.TryGetValue("_RecolorA", out cc)) ra = cc;
-                if (pb.colors.TryGetValue("_RecolorB", out cc)) rb = cc;
-                if (pb.floats.TryGetValue("_AmbientResponse", out ff)) resp = ff;
+                if (pb.hasOverlay) ov = pb.overlay;
+                if (pb.hasRecolorA) ra = pb.recolorA;
+                if (pb.hasRecolorB) rb = pb.recolorB;
+                if (pb.hasAmbientResponse) resp = pb.ambientResponse;
             }
+            int ar = (int)(ov.r * ov.a * 255f), ag = (int)(ov.g * ov.a * 255f), ab = (int)(ov.b * ov.a * 255f);
+            if (ar < 0) ar = 0; else if (ar > 255) ar = 255;
+            if (ag < 0) ag = 0; else if (ag > 255) ag = 255;
+            if (ab < 0) ab = 0; else if (ab > 255) ab = 255;
+            int flags = (si.recolor ? 1 : 0) | (si.additive ? 2 : 0);
             // Full mode interpolates four vertex samples. Lite samples the trimmed image center
             // once, retaining ambient/night lighting and hit overlays while allowing flat palette
             // shading in the native blitter. Geometry, alpha and recoloring remain unchanged.
@@ -477,37 +742,36 @@ namespace KNL
             {
                 var amb = RenderSettings.s_AmbientSky;
                 if (s_ActiveLightCount > 0 && resp != 0f && VisualQuality.Lite)
-                    amb = VertexLight(m.MultiplyPoint3x4(new Vector3(
-                        sx * (sd.offX + sd.imgW * .5f - px) * inv,
-                        sy * (sd.offY + sd.imgH * .5f - py) * inv, 0)));
-                int m0 = Mathf.Max(0, (int)(keep * (1f + resp * (amb.r - 1f)) * 256f));
-                int m1 = Mathf.Max(0, (int)(keep * (1f + resp * (amb.g - 1f)) * 256f));
-                int m2 = Mathf.Max(0, (int)(keep * (1f + resp * (amb.b - 1f)) * 256f));
-                for (int corner = 0; corner < 4; corner++)
                 {
-                    mul12[corner * 3] = m0;
-                    mul12[corner * 3 + 1] = m1;
-                    mul12[corner * 3 + 2] = m2;
+                    float lx = sx * (sd.offX + sd.imgW * .5f - px) * inv;
+                    float ly = sy * (sd.offY + sd.imgH * .5f - py) * inv;
+                    amb = VertexLight(new Vector3(m.m00 * lx + m.m01 * ly + m.m03, m.m10 * lx + m.m11 * ly + m.m13, m.m20 * lx + m.m21 * ly + m.m23));
                 }
+                int m0 = (int)(keep * (1f + resp * (amb.r - 1f)) * 256f); if (m0 < 0) m0 = 0;
+                int m1 = (int)(keep * (1f + resp * (amb.g - 1f)) * 256f); if (m1 < 0) m1 = 0;
+                int m2 = (int)(keep * (1f + resp * (amb.b - 1f)) * 256f); if (m2 < 0) m2 = 0;
+                mul12[0] = mul12[3] = mul12[6] = mul12[9] = m0;
+                mul12[1] = mul12[4] = mul12[7] = mul12[10] = m1;
+                mul12[2] = mul12[5] = mul12[8] = mul12[11] = m2;
+                add3[0] = ar; add3[1] = ag; add3[2] = ab;
+                long tl = Prof.Level > 1 ? Prof.Now() : 0;
+                Native.knl_draw_lit_flat(tex, a, b, c, d, tx, ty, tint, m0, m1, m2, ar, ag, ab, ra.ToRGBA32(), rb.ToRGBA32(), flags);
+                if (Prof.Level > 1) Prof.Add("  sprite blit lit (C)", tl);
+                return;
             }
-            else
+            for (int corner = 0; corner < 4; corner++)
             {
-                for (int corner = 0; corner < 4; corner++)
-                {
-                    float cu = (corner & 1) != 0 ? sd.imgW : 0, cv = (corner & 2) != 0 ? sd.imgH : 0;
-                    var wp = m.MultiplyPoint3x4(new Vector3(sx * (sd.offX + cu - px) * inv, sy * (sd.offY + sd.imgH - cv - py) * inv, 0));
-                    Color vl = VertexLight(wp);
-                    mul12[corner * 3] = Mathf.Max(0, (int)(keep * (1f + resp * (vl.r - 1f)) * 256f));
-                    mul12[corner * 3 + 1] = Mathf.Max(0, (int)(keep * (1f + resp * (vl.g - 1f)) * 256f));
-                    mul12[corner * 3 + 2] = Mathf.Max(0, (int)(keep * (1f + resp * (vl.b - 1f)) * 256f));
-                }
+                float cu = (corner & 1) != 0 ? sd.imgW : 0, cv = (corner & 2) != 0 ? sd.imgH : 0;
+                var wp = m.MultiplyPoint3x4(new Vector3(sx * (sd.offX + cu - px) * inv, sy * (sd.offY + sd.imgH - cv - py) * inv, 0));
+                Color vl = VertexLight(wp);
+                mul12[corner * 3] = Mathf.Max(0, (int)(keep * (1f + resp * (vl.r - 1f)) * 256f));
+                mul12[corner * 3 + 1] = Mathf.Max(0, (int)(keep * (1f + resp * (vl.g - 1f)) * 256f));
+                mul12[corner * 3 + 2] = Mathf.Max(0, (int)(keep * (1f + resp * (vl.b - 1f)) * 256f));
             }
-            add3[0] = (int)(ov.r * ov.a * 255f); add3[1] = (int)(ov.g * ov.a * 255f); add3[2] = (int)(ov.b * ov.a * 255f);
-            for (int i = 0; i < 3; i++) { if (add3[i] < 0) add3[i] = 0; else if (add3[i] > 255) add3[i] = 255; }
-            int flags = (si.recolor ? 1 : 0) | (si.additive ? 2 : 0);
-            long tl = Prof.Now();
+            add3[0] = ar; add3[1] = ag; add3[2] = ab;
+            long tl2 = Prof.Level > 1 ? Prof.Now() : 0;
             Native.knl_draw_lit(tex, a, b, c, d, tx, ty, tint, mul12, add3, ra.ToRGBA32(), rb.ToRGBA32(), flags);
-            Prof.Add("  sprite blit lit (C)", tl);
+            if (Prof.Level > 1) Prof.Add("  sprite blit lit (C)", tl2);
         }
         static readonly int[] mul12 = new int[12], add3 = new int[3];
 

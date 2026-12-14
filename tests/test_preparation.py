@@ -130,6 +130,9 @@ class PreparationTests(unittest.TestCase):
             p = build / release.GAME / n
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes(b'fixture')
+        owned_img = build / 'Roms/PORTS/Imgs/Kingdom New Lands.png'
+        owned_img.parent.mkdir(parents=True, exist_ok=True)
+        owned_img.write_bytes(b'\x89PNGowned')
         command = [sys.executable, str(ROOT / 'tools/package_release.py'), '--build', str(build), '--out', str(self.root / 'dist')]
         subprocess.run(command, check=True, capture_output=True)
         archive = next((self.root / 'dist').glob('*.zip'))
@@ -141,11 +144,33 @@ class PreparationTests(unittest.TestCase):
             self.assertNotIn(release.GAME + 'data/kingdom.knlpack', z.namelist())
             self.assertNotIn(release.GAME + 'data/ui-fontdata.json', z.namelist())
             self.assertNotIn(release.GAME + 'mono/mono-sgen', z.namelist())
-            self.assertIn('prepare_data.py', z.namelist())
-            manifest = json.loads(z.read('release-manifest.json'))
+            self.assertNotIn('Roms/PORTS/Imgs/Kingdom New Lands.png', z.namelist())
+            # D27: primary SD-card release ZIP contains only Roms/ (no SD-root clutter or PC scripts)
+            self.assertTrue(all(n.startswith('Roms/') for n in z.namelist()))
+            self.assertIn(release.GAME + 'THIRD_PARTY_NOTICES.md', z.namelist())
+            manifest = json.loads(z.read(release.GAME + 'release-manifest.json'))
             import hashlib
             for n, sha in manifest['files'].items():
                 self.assertEqual(hashlib.sha256(z.read(n)).hexdigest(), sha)
+
+    def test_scraper_art_generation_from_pack(self):
+        import make_scraper_art
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest('Pillow not available in test python')
+        w, h = 64, 32
+        logo_blob = struct.pack('<II', w, h) + (bytes([240, 200, 90, 255]) * (w * h))
+        entries = [('textures/resources.assets/21', logo_blob)]
+        offset = 12 + sum(2 + len(n) + 12 for n, _ in entries)
+        directory = b''.join(struct.pack('<H', len(n)) + n.encode() + struct.pack('<QI', offset, len(b)) for n, b in entries)
+        pack_path = self.root / 'art.knlpack'
+        pack_path.write_bytes(b'KNLP' + struct.pack('<II', 1, len(entries)) + directory + logo_blob)
+        out_png = self.root / 'Roms/PORTS/Imgs/Kingdom New Lands.png'
+        self.assertTrue(make_scraper_art.generate_scraper_art(out_png, pack_path=pack_path))
+        self.assertTrue(out_png.is_file())
+        with Image.open(out_png) as img:
+            self.assertEqual(img.size, (256, 360))
 
 
 if __name__ == '__main__':

@@ -39,7 +39,18 @@ var nearGo=new GameObject("near polygon trigger");nearGo.transform.position=new 
 bool planarOk=true;for(int i=0;i<150;i++){float angle=(float)(rng.NextDouble()*14400-7200);var expected=Quaternion.AngleAxis(0,Vector3.up)*Quaternion.AngleAxis(0,Vector3.right)*Quaternion.AngleAxis(angle,Vector3.forward);var actual=Quaternion.Euler(0,0,angle);if(actual.x!=expected.x||actual.y!=expected.y||actual.z!=expected.z||actual.w!=expected.w)planarOk=false;}Check(planarOk,"Planar Euler path equals identity-product reference across 150 angles");
 var bodyParent=new GameObject("body parent");bodyParent.transform.rotation=Quaternion.Euler(0,0,20);var bodyChild=new GameObject("body child");bodyChild.transform.SetParent(bodyParent.transform,false);var planarBody=bodyChild.AddComponent<Rigidbody2D>();planarBody.rotation=35;Check(Math.Abs(planarBody.rotation-35)<.0001f,"Planar rigidbody rotation retains world-space semantics under a parent");
 float t=Time.unscaledTime;Lifecycle.Frame(0.05f,0.2f);Check(Math.Abs(Time.unscaledTime-t-0.2f)<0.001f,"Unscaled clock is not capped by simulation");float real=Time.realtimeSinceStartup;Thread.Sleep(25);Check(Time.realtimeSinceStartup>real,"Realtime advances between frames");
-var quitting=new GameObject("quit").AddComponent<Owner>();Frame();Lifecycle.ApplicationQuit();Check(quitting.quit,"Application quit dispatched");Directory.Delete(Paths.SaveDir,true);
+var quitting=new GameObject("quit").AddComponent<Owner>();Frame();Lifecycle.ApplicationQuit();Check(quitting.quit,"Application quit dispatched");
+// Miyoo center Menu button: clean tap triggers Save+Quit; system chords (Menu+Start/Select) do not.
+int f0=Time.frameCount;
+InputScript.Parse((f0+1)+"-"+(f0+2)+":menu,"+(f0+4)+"-"+(f0+5)+":menu+start,"+(f0+7)+"-"+(f0+8)+":menu+right");
+Frame();Check(!Buttons.MenuSaveAndQuitTriggered,"Menu press down alone does not trigger before release");
+Frame();Check(!Buttons.MenuSaveAndQuitTriggered,"Menu still held does not trigger");
+Frame();Check(Buttons.MenuSaveAndQuitTriggered,"Clean Menu release triggers Save+Quit");
+Frame();Check(!Buttons.MenuSaveAndQuitTriggered,"Menu+Start chord pressed does not trigger");
+Frame();Check(!Buttons.MenuSaveAndQuitTriggered,"Menu+Start chord held does not trigger");
+Frame();Check(!Buttons.MenuSaveAndQuitTriggered,"Menu+Start chord release does not trigger Save+Quit");
+Frame();Frame();Frame();Check(Buttons.MenuSaveAndQuitTriggered,"Menu tap while holding D-pad still triggers Save+Quit");
+Directory.Delete(Paths.SaveDir,true);
 Console.WriteLine("Runtime regressions passed: "+passed);
 }
 }

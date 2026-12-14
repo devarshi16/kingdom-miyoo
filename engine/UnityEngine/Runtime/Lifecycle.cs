@@ -18,6 +18,8 @@ namespace KNL
         public MethodInfo Awake, OnEnable, OnDisable, Start, Update, LateUpdate, FixedUpdate, OnDestroy;
         public MethodInfo OnTriggerEnter2D, OnTriggerStay2D, OnTriggerExit2D;
         public MethodInfo OnCollisionEnter2D, OnCollisionStay2D, OnCollisionExit2D;
+        public Func<object, object, object> InvokeTriggerEnter2D, InvokeTriggerStay2D, InvokeTriggerExit2D;
+        public Func<object, object, object> InvokeCollisionEnter2D, InvokeCollisionStay2D, InvokeCollisionExit2D;
         public byte physicsMask; // 1: TriggerEnter, 2: TriggerStay, 4: TriggerExit, 8: CollisionEnter, 16: CollisionStay, 32: CollisionExit
         static readonly Dictionary<Type, ScriptInfo> cache = new Dictionary<Type, ScriptInfo>();
         public static readonly Dictionary<string, int> ExecutionOrder = new Dictionary<string, int>();
@@ -40,12 +42,12 @@ namespace KNL
             s.OnCollisionEnter2D = M1(t, "OnCollisionEnter2D", typeof(Collision2D));
             s.OnCollisionStay2D = M1(t, "OnCollisionStay2D", typeof(Collision2D));
             s.OnCollisionExit2D = M1(t, "OnCollisionExit2D", typeof(Collision2D));
-            if (s.OnTriggerEnter2D != null) s.physicsMask |= 1;
-            if (s.OnTriggerStay2D != null) s.physicsMask |= 2;
-            if (s.OnTriggerExit2D != null) s.physicsMask |= 4;
-            if (s.OnCollisionEnter2D != null) s.physicsMask |= 8;
-            if (s.OnCollisionStay2D != null) s.physicsMask |= 16;
-            if (s.OnCollisionExit2D != null) s.physicsMask |= 32;
+            if (s.OnTriggerEnter2D != null) { s.physicsMask |= 1; s.InvokeTriggerEnter2D = Reflect.GetInvoker(s.OnTriggerEnter2D); }
+            if (s.OnTriggerStay2D != null) { s.physicsMask |= 2; s.InvokeTriggerStay2D = Reflect.GetInvoker(s.OnTriggerStay2D); }
+            if (s.OnTriggerExit2D != null) { s.physicsMask |= 4; s.InvokeTriggerExit2D = Reflect.GetInvoker(s.OnTriggerExit2D); }
+            if (s.OnCollisionEnter2D != null) { s.physicsMask |= 8; s.InvokeCollisionEnter2D = Reflect.GetInvoker(s.OnCollisionEnter2D); }
+            if (s.OnCollisionStay2D != null) { s.physicsMask |= 16; s.InvokeCollisionStay2D = Reflect.GetInvoker(s.OnCollisionStay2D); }
+            if (s.OnCollisionExit2D != null) { s.physicsMask |= 32; s.InvokeCollisionExit2D = Reflect.GetInvoker(s.OnCollisionExit2D); }
 
             cache[t] = s;
             return s;
@@ -79,7 +81,7 @@ namespace KNL
     public sealed class BehaviourState
     {
         public MonoBehaviour mb; public ScriptInfo info; public long seq;
-        public bool awoken, started, enabledCalled, destroyed;
+        public bool awoken, started, enabledCalled, destroyed, inUnstarted;
         public Action update, lateUpdate, fixedUpdate;
     }
 
@@ -87,11 +89,23 @@ namespace KNL
     {
         static readonly Dictionary<MonoBehaviour, BehaviourState> states = new Dictionary<MonoBehaviour, BehaviourState>();
         static readonly List<BehaviourState> all = new List<BehaviourState>();
-        static readonly List<BehaviourState> unstarted = new List<BehaviourState>();   // RunStarts' candidates (subset of all)
+        static readonly List<BehaviourState>[] allByKind = { new List<BehaviourState>(), new List<BehaviourState>(), new List<BehaviourState>() };
+        static readonly bool[] dirtyOrderByKind = new bool[3];
+        static readonly int[] kindVersion = new int[3];
+        static readonly List<BehaviourState> unstarted = new List<BehaviourState>();   // RunStarts' active candidates only
+        static readonly List<BehaviourState> startScratch = new List<BehaviourState>();
+        static readonly Comparison<BehaviourState> s_OrderComparison = (a, b) => a.info.order != b.info.order ? a.info.order.CompareTo(b.info.order) : a.seq.CompareTo(b.seq);
         static bool dirtyOrder;
         static long seq;
         public static int Exceptions;
         public static readonly Dictionary<string, int> ExceptionSites = new Dictionary<string, int>();
+
+        static void TouchKinds(ScriptInfo info)
+        {
+            if (info.FixedUpdate != null) unchecked { kindVersion[0]++; }
+            if (info.Update != null) unchecked { kindVersion[1]++; }
+            if (info.LateUpdate != null) unchecked { kindVersion[2]++; }
+        }
 
         public static void LoadExecutionOrder()
         {
@@ -114,11 +128,19 @@ namespace KNL
         {
             BehaviourState s;
             if (states.TryGetValue(mb, out s)) return s;
-            s = new BehaviourState { mb = mb, info = ScriptInfo.Of(mb.GetType()), seq = seq++ };
+            var info = ScriptInfo.Of(mb.GetType());
+            s = new BehaviourState { mb = mb, info = info, seq = seq++ };
             states[mb] = s;
-            all.Add(s); allVersion++; unstarted.Add(s);
+            all.Add(s);
             dirtyOrder = true;
+            if (info.FixedUpdate != null) { allByKind[0].Add(s); dirtyOrderByKind[0] = true; unchecked { kindVersion[0]++; } }
+            if (info.Update != null) { allByKind[1].Add(s); dirtyOrderByKind[1] = true; unchecked { kindVersion[1]++; } }
+            if (info.LateUpdate != null) { allByKind[2].Add(s); dirtyOrderByKind[2] = true; unchecked { kindVersion[2]++; } }
             return s;
+        }
+        static void QueueStart(BehaviourState s)
+        {
+            if (!s.started && !s.inUnstarted && !s.destroyed) { s.inUnstarted = true; unstarted.Add(s); }
         }
 
         static void Call(BehaviourState s, MethodInfo m, string what)
@@ -163,14 +185,23 @@ namespace KNL
                     if (!s.awoken || (mb.m_Enabled && !s.enabledCalled)) list.Add(s);
                 }
             }
-            foreach (var s in list.OrderBy(x => x.info.order).ThenBy(x => x.seq))
+            if (list.Count == 0) return;
+            if (list.Count > 1) list.Sort(s_OrderComparison);
+            for (int i = 0; i < list.Count; i++)
             {
+                var s = list[i];
                 if (!s.awoken) CoinCounter.BeforeAwake(s.mb);
                 if (!s.awoken) VisualQuality.BeforeAwake(s.mb);
                 if (s.mb.m_Destroyed || !s.mb.gameObject.activeInHierarchy) continue;
                 if (!s.awoken) { s.awoken = true; Call(s, s.info.Awake, "Awake"); }
                 if (s.mb.m_Destroyed || !s.mb.gameObject.activeInHierarchy) continue;
-                if (s.mb.m_Enabled && !s.enabledCalled) { s.enabledCalled = true; Call(s, s.info.OnEnable, "OnEnable"); }
+                if (s.mb.m_Enabled && !s.enabledCalled)
+                {
+                    s.enabledCalled = true;
+                    TouchKinds(s.info);
+                    QueueStart(s);
+                    Call(s, s.info.OnEnable, "OnEnable");
+                }
             }
         }
 
@@ -203,6 +234,7 @@ namespace KNL
                     Coroutines.StopAll(mb);
                     if (!states.TryGetValue(mb, out s) || !s.enabledCalled) continue;
                     s.enabledCalled = false;
+                    TouchKinds(s.info);
                     Call(s, s.info.OnDisable, "OnDisable");
                 }
                 // Unity 2017 clears an Animator's evaluated state when its object is
@@ -227,9 +259,9 @@ namespace KNL
             if (mb.m_Enabled && !s.enabledCalled)
             {
                 if (!s.awoken) { s.awoken = true; Call(s, s.info.Awake, "Awake"); }
-                s.enabledCalled = true; Call(s, s.info.OnEnable, "OnEnable");
+                s.enabledCalled = true; TouchKinds(s.info); QueueStart(s); Call(s, s.info.OnEnable, "OnEnable");
             }
-            else if (!mb.m_Enabled && s.enabledCalled) { s.enabledCalled = false; Call(s, s.info.OnDisable, "OnDisable"); }
+            else if (!mb.m_Enabled && s.enabledCalled) { s.enabledCalled = false; TouchKinds(s.info); Call(s, s.info.OnDisable, "OnDisable"); }
         }
 
         public static void OnComponentAdded(Component c)
@@ -244,9 +276,10 @@ namespace KNL
             Coroutines.StopAll(mb);
             BehaviourState s;
             if (!states.TryGetValue(mb, out s) || s.destroyed) return;
-            if (s.enabledCalled) { s.enabledCalled = false; Call(s, s.info.OnDisable, "OnDisable"); }
+            if (s.enabledCalled) { s.enabledCalled = false; TouchKinds(s.info); Call(s, s.info.OnDisable, "OnDisable"); }
             if (s.awoken) Call(s, s.info.OnDestroy, "OnDestroy");
             s.destroyed = true;
+            TouchKinds(s.info);
             states.Remove(mb);
         }
 
@@ -257,18 +290,40 @@ namespace KNL
 
         static void RunStarts()
         {
+            if (unstarted.Count == 0) return;
             // Start runs once, before the first Update, for every enabled behaviour (exec order)
             for (int guard = 0; guard < 8; guard++)
             {
-                unstarted.RemoveAll(s => s.started || s.destroyed);
-                var pending = unstarted.Where(s => Live(s)).ToList();
-                if (pending.Count == 0) return;
-                foreach (var s in pending.OrderBy(x => x.info.order).ThenBy(x => x.seq))
+                int write = 0;
+                startScratch.Clear();
+                for (int i = 0; i < unstarted.Count; i++)
                 {
+                    var s = unstarted[i];
+                    if (s.started || s.destroyed || s.mb.m_Destroyed) { s.inUnstarted = false; continue; }
+                    if (Live(s)) startScratch.Add(s);
+                    unstarted[write++] = s;
+                }
+                if (write < unstarted.Count) unstarted.RemoveRange(write, unstarted.Count - write);
+                if (startScratch.Count == 0) return;
+                if (startScratch.Count > 1) startScratch.Sort(s_OrderComparison);
+                for (int i = 0; i < startScratch.Count; i++)
+                {
+                    var s = startScratch[i];
                     if (s.started || !Live(s)) continue;
                     s.started = true;
+                    TouchKinds(s.info);
                     Call(s, s.info.Start, "Start");
                 }
+                // Compact started behaviours out of unstarted so warm frames exit in O(1).
+                write = 0;
+                for (int i = 0; i < unstarted.Count; i++)
+                {
+                    var s = unstarted[i];
+                    if (s.started || s.destroyed || s.mb.m_Destroyed) { s.inUnstarted = false; continue; }
+                    unstarted[write++] = s;
+                }
+                if (write < unstarted.Count) unstarted.RemoveRange(write, unstarted.Count - write);
+                if (unstarted.Count == 0) return;
             }
         }
 
@@ -276,25 +331,44 @@ namespace KNL
         {
             if (!dirtyOrder) return;
             all.RemoveAll(s => s.destroyed);
-            all.Sort((a, b) => a.info.order != b.info.order ? a.info.order.CompareTo(b.info.order) : a.seq.CompareTo(b.seq));
-            allVersion++;
+            all.Sort(s_OrderComparison);
             dirtyOrder = false;
         }
 
-        // Per-message snapshots of `all` (only behaviours that implement the message), rebuilt when `all`
-        // changes: the same states in the same order as all.ToArray() + skip, without copying 6,000
-        // references three times a frame (M5: allocation drove the GC on the device).
-        static int allVersion;
+        // Per-message snapshots of currently-live, started behaviours, backed by compact
+        // per-callback lists (~150-400 scripts instead of 7,500) and rebuilt only when a
+        // behaviour with that specific callback changes state or reparenting occurs.
         static readonly BehaviourState[][] snap = new BehaviourState[3][];
-        static readonly int[] snapVersion = { -1, -1, -1 };
+        static readonly int[] snapKindVersion = { -1, -1, -1 };
+        static readonly int[] snapReparentVersion = { -1, -1, -1 };
+        static readonly List<BehaviourState> snapScratch = new List<BehaviourState>();
         static BehaviourState[] With(int kind)   // 0 FixedUpdate, 1 Update, 2 LateUpdate
         {
-            if (snapVersion[kind] == allVersion) return snap[kind];
-            var l = new List<BehaviourState>();
-            foreach (var s in all)
-                if ((kind == 0 ? s.info.FixedUpdate : kind == 1 ? s.info.Update : s.info.LateUpdate) != null) l.Add(s);
-            snapVersion[kind] = allVersion;
-            return snap[kind] = l.ToArray();
+            int rep = GameObject.s_ReparentVersion;
+            if (snapKindVersion[kind] == kindVersion[kind] && snapReparentVersion[kind] == rep && !dirtyOrderByKind[kind])
+                return snap[kind];
+            var src = allByKind[kind];
+            if (dirtyOrderByKind[kind])
+            {
+                src.RemoveAll(s => s.destroyed);
+                src.Sort(s_OrderComparison);
+                dirtyOrderByKind[kind] = false;
+            }
+            snapScratch.Clear();
+            int count = src.Count;
+            for (int i = 0; i < count; i++)
+            {
+                var s = src[i];
+                if (!s.started || s.destroyed || !s.enabledCalled) continue;
+                if (s.mb.m_Destroyed || !s.mb.m_Enabled || !s.mb.gameObject.activeInHierarchy) continue;
+                if (kind == 0) { if (s.fixedUpdate == null) s.fixedUpdate = Bind(s, s.info.FixedUpdate); }
+                else if (kind == 1) { if (s.update == null) s.update = Bind(s, s.info.Update); }
+                else { if (s.lateUpdate == null) s.lateUpdate = VisualQuality.WrapLateUpdate(s.mb, Bind(s, s.info.LateUpdate)); }
+                snapScratch.Add(s);
+            }
+            snapKindVersion[kind] = kindVersion[kind];
+            snapReparentVersion[kind] = rep;
+            return snap[kind] = snapScratch.ToArray();
         }
 
         static float fixedAccumulator;
@@ -328,10 +402,13 @@ namespace KNL
                 Time.s_Time = Time.s_FixedTime;
                 float saved = Time.s_DeltaTime; Time.s_DeltaTime = fdt;
                 SortIfNeeded();
-                foreach (var s in With(0))
+                var fixedList = With(0);
+                int fixedTopo = GameObject.s_ActiveTopologyVersion;
+                for (int i = 0; i < fixedList.Length; i++)
                 {
-                    if (!Live(s) || !s.started) continue;
-                    if (s.fixedUpdate == null) s.fixedUpdate = Bind(s, s.info.FixedUpdate);
+                    var s = fixedList[i];
+                    if (s.destroyed || !s.enabledCalled || s.mb.m_Destroyed || !s.mb.m_Enabled) continue;
+                    if (GameObject.s_ActiveTopologyVersion != fixedTopo && !s.mb.gameObject.activeInHierarchy) continue;
                     long t1 = Prof.Level > 1 ? Prof.Now() : 0;
                     try { s.fixedUpdate(); } catch (Exception e) { Fail(s.mb, "FixedUpdate", e); }
                     if (Prof.Level > 1) Prof.Add("  FixedUpdate " + s.info.name, t1);
@@ -349,10 +426,13 @@ namespace KNL
             Input.BeginFrame();
             RunStarts();
             SortIfNeeded();
-            foreach (var s in With(1))
+            var updateList = With(1);
+            int updateTopo = GameObject.s_ActiveTopologyVersion;
+            for (int i = 0; i < updateList.Length; i++)
             {
-                if (!Live(s) || !s.started) continue;
-                if (s.update == null) s.update = Bind(s, s.info.Update);
+                var s = updateList[i];
+                if (s.destroyed || !s.enabledCalled || s.mb.m_Destroyed || !s.mb.m_Enabled) continue;
+                if (GameObject.s_ActiveTopologyVersion != updateTopo && !s.mb.gameObject.activeInHierarchy) continue;
                 long t1 = Prof.Level > 1 ? Prof.Now() : 0;
                 try { s.update(); } catch (Exception e) { Fail(s.mb, "Update", e); }
                 if (Prof.Level > 1) Prof.Add("  Update " + s.info.name, t1);
@@ -367,10 +447,13 @@ namespace KNL
             pt = Prof.Add("logic: invokes + coroutines", pt);
             if (AnimatorStep != null) AnimatorStep();
             pt = Prof.Add("logic: animator", pt);
-            foreach (var s in With(2))
+            var lateList = With(2);
+            int lateTopo = GameObject.s_ActiveTopologyVersion;
+            for (int i = 0; i < lateList.Length; i++)
             {
-                if (!Live(s) || !s.started) continue;
-                if (s.lateUpdate == null) s.lateUpdate = VisualQuality.WrapLateUpdate(s.mb, Bind(s, s.info.LateUpdate));
+                var s = lateList[i];
+                if (s.destroyed || !s.enabledCalled || s.mb.m_Destroyed || !s.mb.m_Enabled) continue;
+                if (GameObject.s_ActiveTopologyVersion != lateTopo && !s.mb.gameObject.activeInHierarchy) continue;
                 long t1 = Prof.Level > 1 ? Prof.Now() : 0;
                 try { s.lateUpdate(); } catch (Exception e) { Fail(s.mb, "LateUpdate", e); }
                 if (Prof.Level > 1) Prof.Add("  LateUpdate " + s.info.name, t1);
