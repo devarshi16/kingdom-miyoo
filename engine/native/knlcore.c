@@ -36,6 +36,7 @@ static int g_fbfd = -1, g_evfd = -1, g_page; static uint32_t *g_fbmem; static si
 static struct fb_var_screeninfo g_vinfo, g_original_vinfo;
 static struct fb_fix_screeninfo g_finfo;
 static uint32_t g_keys;
+static int g_menu_chord, g_menu_tap_pending;
 #endif
 
 #define KNL_API __attribute__((visibility("default")))
@@ -43,7 +44,7 @@ static uint32_t g_keys;
 /* ------------------------------------------------------------------ state */
 /* textures: straight RGBA (px, R in low byte) or 8-bit indexed with an RGBA palette (idx + pal),
    the device pack's format (D19): ~4x less memory for sprites. */
-typedef struct { int w, h; uint32_t *px; uint8_t *idx; uint32_t *pal; uint32_t *litpal; int litkey[10], litvalid; } Tex;
+typedef struct { int w, h, npal; uint32_t *px; uint8_t *idx; uint32_t *pal; uint32_t *litpal; int litkey[10], litvalid, litopaque; } Tex;
 #define TEXEL(T, i) ((T)->idx ? (T)->pal[(T)->idx[i]] : (T)->px[i])
 
 static int g_w, g_h, g_scale;
@@ -99,6 +100,7 @@ KNL_API int knl_init(int w, int h, int scale, int window)
         g_fbmem = (uint32_t *)mmap(NULL, g_fblen, PROT_READ | PROT_WRITE, MAP_SHARED, g_fbfd, 0);
         if (g_fbmem == MAP_FAILED) { g_fbmem = NULL; return -4; }
         g_evfd = open("/dev/input/event0", O_RDONLY | O_NONBLOCK);
+        g_keys = 0; g_menu_chord = 0; g_menu_tap_pending = 0;
         start_worker();
     }
 #else
@@ -150,8 +152,8 @@ static int add_tex(int w, int h, uint32_t *px)
         g_captex = g_captex ? g_captex * 2 : 256;
         g_tex = (Tex *)realloc(g_tex, sizeof(Tex) * g_captex);
     }
-    g_tex[g_ntex].w = w; g_tex[g_ntex].h = h; g_tex[g_ntex].px = px; g_tex[g_ntex].idx = NULL; g_tex[g_ntex].pal = NULL;
-    g_tex[g_ntex].litpal = NULL; g_tex[g_ntex].litvalid = 0;
+    g_tex[g_ntex].w = w; g_tex[g_ntex].h = h; g_tex[g_ntex].npal = 256; g_tex[g_ntex].px = px; g_tex[g_ntex].idx = NULL; g_tex[g_ntex].pal = NULL;
+    g_tex[g_ntex].litpal = NULL; g_tex[g_ntex].litvalid = 0; g_tex[g_ntex].litopaque = 0;
     return g_ntex++;
 }
 
@@ -169,7 +171,7 @@ KNL_API int knl_tex_from_pack_indexed(long long off, int w, int h, int npal)
     fseek(g_pack, (long)off, SEEK_SET);
     if (fread(pal, 4, npal, g_pack) != (size_t)npal || fread(idx, 1, (size_t)w * h, g_pack) != (size_t)w * h) { free(pal); free(idx); return -1; }
     int t = add_tex(w, h, NULL);
-    g_tex[t].idx = idx; g_tex[t].pal = pal;
+    g_tex[t].idx = idx; g_tex[t].pal = pal; g_tex[t].npal = npal;
     return t;
 }
 
@@ -278,9 +280,26 @@ static inline uint32_t blend(uint32_t dst, uint32_t r, uint32_t g, uint32_t b, u
 /* Indexed, axis-aligned sprites share the same shading for every occurrence of a palette
    entry. Shade the small palette once, then sample it without repeating shader arithmetic. */
 static void draw_palette(const Tex *T, float ib, float id, float tx, float ty,
-                         int x0, int x1, int y0, int y1, const uint32_t *pal, int mode)
+                         int x0, int x1, int y0, int y1, const uint32_t *pal, int mode, int opaque_only)
 {
     int pixels = 0;
+    if (mode == 0 && opaque_only) {
+        for (int y = y0; y < y1; y++) {
+            float v = ib * (x0 + 0.5f - tx) + id * (y + 0.5f - ty);
+            if (v < 0 || (int)v >= T->h) continue;
+            const uint8_t *src = T->idx + (size_t)(int)v * T->w;
+            uint32_t *dst = g_fb + (size_t)y * g_w;
+            for (int x = x0; x < x1; x++) {
+                int u = g_iucol[x]; if (u < 0) continue;
+                uint32_t p = pal[src[u]];
+                if (!(p >> 24)) continue;
+                dst[x] = p;
+                pixels++;
+            }
+        }
+        g_stats_pixels += pixels;
+        return;
+    }
     for (int y = y0; y < y1; y++) {
         float v = ib * (x0 + 0.5f - tx) + id * (y + 0.5f - ty);
         if (v < 0 || (int)v >= T->h) continue;
@@ -337,12 +356,15 @@ static void do_draw(int t, float a, float b, float c, float d, float tx, float t
     g_stats_sprites++;
     if (aa && T->idx) {
         uint32_t pal[256];
-        for (int i = 0; i < 256; i++) {
+        int npal = T->npal > 0 && T->npal <= 256 ? T->npal : 256;
+        int opaque = (mode == 0);
+        for (int i = 0; i < npal; i++) {
             uint32_t p = T->pal[i], pa = DIV255((p >> 24) * ta);
+            if (pa && pa != 255) opaque = 0;
             pal[i] = pa ? DIV255((p & 255) * tr) | (DIV255(((p >> 8) & 255) * tg) << 8) |
                 (DIV255(((p >> 16) & 255) * tb) << 16) | (pa << 24) : 0;
         }
-        draw_palette(T, ib, id, tx, ty, x0, x1, y0, y1, pal, mode);
+        draw_palette(T, ib, id, tx, ty, x0, x1, y0, y1, pal, mode, opaque);
         return;
     }
     for (int y = y0; y < y1; y++) {
@@ -437,16 +459,19 @@ static void do_draw_lit(int t, float a, float b, float c, float d, float tx, flo
         if (mr < 0) mr = 0; if (mg < 0) mg = 0; if (mb < 0) mb = 0;
         int key[10] = { mr, mg, mb, ar, ag, ab, ta, (int)recA, (int)recB, flags & 3 };
         if (cache->litvalid && !memcmp(cache->litkey, key, sizeof(key))) {
-            draw_palette(T, ib, id, tx, ty, x0, x1, y0, y1, cache->litpal, mode);
+            draw_palette(T, ib, id, tx, ty, x0, x1, y0, y1, cache->litpal, mode, cache->litopaque);
             return;
         }
         if (!cache->litpal) cache->litpal = (uint32_t *)malloc(1024);
         uint32_t *pal = cache->litpal ? cache->litpal : fallback;
-        for (int i = 0; i < 256; i++) {
+        int npal = T->npal > 0 && T->npal <= 256 ? T->npal : 256;
+        int opaque = (mode == 0);
+        for (int i = 0; i < npal; i++) {
             uint32_t p = T->pal[i];
             int pa = p >> 24, pr = p & 255, pg = (p >> 8) & 255, pb = (p >> 16) & 255;
             int oa = recolor ? (pa < 128 ? 0 : ta) : DIV255(pa * ta);
             if (!oa || (!recolor && oa < 3)) { pal[i] = 0; continue; }
+            if (oa != 255) opaque = 0;
             if (recolor && pa < 224) {
                 if (pa >= 192) { pg = DIV255(pr * Ag); pb = DIV255(pr * Ab); pr = DIV255(pr * Ar); }
                 else { pg = DIV255(pr * Bg); pb = DIV255(pr * Bb); pr = DIV255(pr * Br); }
@@ -457,8 +482,8 @@ static void do_draw_lit(int t, float a, float b, float c, float d, float tx, flo
             if (bl < 0) bl = 0; else if (bl > 255) bl = 255;
             pal[i] = (uint32_t)r | ((uint32_t)g << 8) | ((uint32_t)bl << 16) | ((uint32_t)oa << 24);
         }
-        if (cache->litpal) { memcpy(cache->litkey, key, sizeof(key)); cache->litvalid = 1; }
-        draw_palette(T, ib, id, tx, ty, x0, x1, y0, y1, pal, mode);
+        if (cache->litpal) { memcpy(cache->litkey, key, sizeof(key)); cache->litvalid = 1; cache->litopaque = opaque; }
+        draw_palette(T, ib, id, tx, ty, x0, x1, y0, y1, pal, mode, opaque);
         return;
     }
     for (int y = y0; y < y1; y++) {
@@ -850,6 +875,14 @@ KNL_API void knl_draw_lit(int t, float a, float b, float c, float d, float tx, f
     k->u[0] = tint; k->u[1] = recA; k->u[2] = recB;
     memcpy(k->i, mul12, 12 * sizeof(int)); memcpy(k->i + 12, add3, 3 * sizeof(int)); k->i[15] = flags;
 }
+KNL_API void knl_draw_lit_flat(int t, float a, float b, float c, float d, float tx, float ty,
+                               uint32_t tint, int mr, int mg, int mb, int ar, int ag, int ab,
+                               uint32_t recA, uint32_t recB, int flags)
+{
+    int mul12[12] = { mr, mg, mb, mr, mg, mb, mr, mg, mb, mr, mg, mb };
+    int add3[3] = { ar, ag, ab };
+    knl_draw_lit(t, a, b, c, d, tx, ty, tint, mul12, add3, recA, recB, flags);
+}
 KNL_API void knl_draw_quad(int t, float x0, float y0, float x1, float y1, float x3, float y3,
                            float u0, float v0, float u1, float v1, float u3, float v3,
                            uint32_t rgba, int flags, int cx0, int cy0, int cx1, int cy1)
@@ -959,6 +992,12 @@ KNL_API void knl_stats(int *sprites, int *pixels)
 }
 
 /* --------------------------------------------------------------- output */
+KNL_API int knl_write_png_rgba(const char *path, int w, int h, const uint8_t *rgba)
+{
+    if (!path || w <= 0 || h <= 0 || !rgba) return -1;
+    return stbi_write_png(path, w, h, 4, rgba, w * 4) ? 0 : -1;
+}
+
 KNL_API int knl_save_png(const char *path, int scale)
 {
     flush_draws();
@@ -1054,13 +1093,39 @@ KNL_API uint32_t knl_buttons(void)
         case KEY_RIGHTCTRL: b = 512; break;   /* Select */
         case KEY_E: b = 1024; break;          /* L1 */
         case KEY_T: b = 2048; break;          /* R1 */
-        case KEY_ESC: b = 4096; break;        /* Menu */
+        case KEY_ESC: b = 4096; break;        /* Menu (Miyoo center button) */
+        case KEY_VOLUMEUP: case KEY_VOLUMEDOWN:
+        case KEY_TAB: case KEY_BACKSPACE:
+        case KEY_POWER: b = 8192; break;      /* Aux system keys (for Menu chord detection) */
+        }
+        /* Latch clean Miyoo-button taps directly from evdev so quick taps are never missed
+         * between frames, while Menu+Volume/Start/Select/L/R chords never trigger Save+Quit. */
+        if (ev.code == KEY_ESC) {
+            if (ev.value == 1) g_menu_chord = (g_keys & 0x2F00u) != 0;
+            else if (ev.value == 0) {
+                if ((g_keys & 4096u) && !g_menu_chord) g_menu_tap_pending = 1;
+                g_menu_chord = 0;
+            }
+        } else if (ev.value != 0 && (g_keys & 4096u) && (b & 0x2F00u)) {
+            g_menu_chord = 1;
         }
         if (ev.value) g_keys |= b; else g_keys &= ~b;   /* value 2 = autorepeat, stays held */
     }
-    m = g_keys;
+    m = g_keys | (g_menu_chord ? 8192u : 0u);
 #endif
     return m;
+}
+
+KNL_API int knl_take_menu_tap(void)
+{
+#ifdef KNL_MIYOO
+    knl_buttons();
+    int tap = g_menu_tap_pending;
+    g_menu_tap_pending = 0;
+    return tap;
+#else
+    return 0;
+#endif
 }
 
 KNL_API uint32_t knl_ticks_ms(void)

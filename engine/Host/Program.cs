@@ -273,6 +273,7 @@ static class Program
             if (window && !a.Has("fixed-dt")) { uint now = Native.knl_ticks_ms(); wallDt = Mathf.Max((now - lastTicks) / 1000f, 0.001f); dt = Mathf.Min(wallDt, maxDt); lastTicks = now; }
             var t0 = sw.Elapsed.TotalMilliseconds;
             Lifecycle.Frame(dt, wallDt);
+            if (Buttons.MenuSaveAndQuitTriggered) KNL.Engine.SaveAndQuit();
             AudioSystem.Update(Time.unscaledDeltaTime);
             var t1 = sw.Elapsed.TotalMilliseconds;
             // render through Camera.main (tagged MainCamera); before the main scene exists, any camera

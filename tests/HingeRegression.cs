@@ -25,6 +25,31 @@ class HingeRegression {
         var free=new GameObject("disabled hinge");free.transform.position=new Vector3(20,5,0);var fr=free.AddComponent<Rigidbody2D>();var fh=free.AddComponent<HingeJoint2D>();fh.connectedAnchor=new Vector2(20,5);fh.enabled=false;Step(20);Check(fr.position.y<4.8f,"disabled hinge does not suspend a falling body");
         UnityEngine.Object.DestroyImmediate(free);
         var pinned=new GameObject("world hinge");pinned.transform.position=new Vector3(25,5,0);var pr=pinned.AddComponent<Rigidbody2D>();var ph=pinned.AddComponent<HingeJoint2D>();ph.connectedAnchor=new Vector2(25,5);Step(100);Check(Error(ph)<.001f&&pr.velocity.magnitude<.001f,"unconnected axle uses fixed world anchor");
+        UnityEngine.Object.DestroyImmediate(pinned);
+        // Catapult off-center CoM resting & recoil stability (regression for past-wall drift)
+        for(int s=0;s<2;s++){
+            float side=s==0?1f:-1f;
+            float baseX=s==0?-40f:40f;
+            var cat=new GameObject("catapult_"+s);cat.transform.position=new Vector3(baseX,.328125f,0);
+            var cb=cat.AddComponent<Rigidbody2D>();cb.mass=5;cb.drag=1;cb.angularDrag=0;
+            cb.centerOfMass=new Vector2(side*.421875f,.171875f);
+            for(int i=0;i<2;i++){
+                float wx=i==0?-.421875f:.421875f;
+                var w=new GameObject("cwheel"+i);w.transform.SetParent(cat.transform,false);w.transform.localPosition=new Vector3(wx,.171875f,0);
+                var wr=w.AddComponent<Rigidbody2D>();wr.angularDrag=0;w.AddComponent<CircleCollider2D>().radius=.5f;
+                var hj=w.AddComponent<HingeJoint2D>();hj.connectedBody=cb;hj.connectedAnchor=new Vector2(wx,.171875f);
+            }
+            Step(200);
+            float settledX=cb.position.x;
+            Step(3000);
+            float drift=Math.Abs(cb.position.x-settledX);
+            Check(drift<.02f,"off-center CoM catapult does not drift at rest (side="+side+", drift="+drift.ToString("F4")+")");
+            // Matches Catapult.ArmImpactFromAnimation: -0.5f * side * mass (mass=5 -> -2.5f)
+            for(int shot=0;shot<5;shot++){cb.AddTorque(-side*2.5f,ForceMode2D.Impulse);Step(150);}
+            float postFireDrift=Math.Abs(cb.position.x-settledX);
+            Check(postFireDrift<.05f,"off-center CoM catapult holds position after 5 firing recoils (side="+side+", drift="+postFireDrift.ToString("F4")+")");
+            UnityEngine.Object.DestroyImmediate(cat);
+        }
         Check(Lifecycle.Exceptions==0,"hinge fixtures have no lifecycle exceptions");
         Console.WriteLine("Hinge checks passed: "+passed);
     }

@@ -76,6 +76,78 @@ namespace KNL
     {
         public static bool QuitRequested;
         public static void RequestQuit() { QuitRequested = true; }
+
+        /// Trigger the game's original AUTO save (matching Menu.OnButtonSaveAndQuit) when
+        /// actively playing, then request a clean exit back to OnionOS. Safe on title/loading/game-over screens.
+        public static void SaveAndQuit()
+        {
+            if (QuitRequested) return;
+            try
+            {
+                var asm = World.GameAssembly("Assembly-CSharp");
+                var managers = asm != null ? asm.GetType("Managers") : null;
+                var sbf = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+                var ibf = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+                object game = managers != null && managers.GetField("game", sbf) != null ? managers.GetField("game", sbf).GetValue(null) : null;
+                object saves = managers != null && managers.GetField("saves", sbf) != null ? managers.GetField("saves", sbf).GetValue(null) : null;
+                object kingdom = managers != null && managers.GetField("kingdom", sbf) != null ? managers.GetField("kingdom", sbf).GetValue(null) : null;
+                if (game != null && saves != null && kingdom != null)
+                {
+                    var stateProp = game.GetType().GetProperty("state", ibf);
+                    int state = stateProp != null ? Convert.ToInt32(stateProp.GetValue(game, null)) : -1;
+                    var playerField = kingdom.GetType().GetField("player", ibf);
+                    object player = playerField != null ? playerField.GetValue(kingdom) : null;
+                    var savingField = saves.GetType().GetField("_isSaving", ibf);
+                    bool isSaving = savingField != null && (bool)savingField.GetValue(saves);
+                    // Game.State: 0=Loading, 1=Intro, 2=Playing (including paused menu), 3=Ended, 4=Quitting.
+                    if (state == 2 && player != null && !isSaving)
+                    {
+                        // Guard against detached root Persistent objects (e.g. coins dropped from Farmland with
+                        // parent == null and empty cachedHierarchyPath), where ObjectData..ctor dereferences transform.parent.
+                        var regField = saves.GetType().GetField("RegisteredPersistentObjects", ibf);
+                        var reg = regField != null ? regField.GetValue(saves) as IEnumerable : null;
+                        if (reg != null)
+                        {
+                            var gameLayer = World.FindGameObject("Level/GameLayer");
+                            FieldInfo hpField = null, coField = null;
+                            foreach (object item in reg)
+                            {
+                                var comp = item as Component;
+                                if (comp == null || comp.m_Destroyed || comp.transform == null || comp.transform.parent != null) continue;
+                                if (hpField == null)
+                                {
+                                    hpField = comp.GetType().GetField("cachedHierarchyPath", ibf);
+                                    coField = comp.GetType().GetField("cachedCreateOrder", ibf);
+                                }
+                                string hp = hpField != null ? hpField.GetValue(comp) as string : null;
+                                if (!string.IsNullOrEmpty(hp)) continue;
+                                if (gameLayer != null) comp.transform.SetParent(gameLayer.transform, true);
+                                else if (hpField != null) { hpField.SetValue(comp, comp.gameObject.name); if (coField != null) coField.SetValue(comp, -1); }
+                            }
+                        }
+                        var saveMethod = saves.GetType().GetMethod("Save", ibf, null, new[] { typeof(string), typeof(Action<bool>), typeof(bool) }, null);
+                        if (saveMethod != null)
+                        {
+                            Console.Error.WriteLine("[knl] Miyoo button: saving game (AUTO) and quitting");
+                            saveMethod.Invoke(saves, new object[] { "AUTO", new Action<bool>(ok =>
+                            {
+                                Console.Error.WriteLine("[knl] Miyoo button save complete: success=" + ok);
+                                RequestQuit();
+                            }), true });
+                            RequestQuit();
+                            return;
+                        }
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                if (e is TargetInvocationException && e.InnerException != null) e = e.InnerException;
+                Console.Error.WriteLine("[knl] Miyoo button save error, quitting cleanly: " + e.GetType().Name + ": " + e.Message + "\n" + e.StackTrace);
+            }
+            Console.Error.WriteLine("[knl] Miyoo button: quitting");
+            RequestQuit();
+        }
     }
 
     public struct Pose
@@ -135,12 +207,17 @@ namespace KNL
         // (which allocates an argument array per call and is slow under the ARM JIT). Methods with a
         // value-type parameter or return keep using Invoke. Exceptions from the method arrive unwrapped.
         static readonly Dictionary<MethodInfo, Func<object, object, object>> invokers = new Dictionary<MethodInfo, Func<object, object, object>>();
+        public static Func<object, object, object> GetInvoker(MethodInfo m)
+        {
+            if (m == null) return null;
+            Func<object, object, object> f;
+            if (!invokers.TryGetValue(m, out f)) invokers[m] = f = MakeInvoker(m);
+            return f;
+        }
         /// m.Invoke(target, m has a parameter ? [arg] : null), through a cached delegate.
         public static object Call(MethodInfo m, object target, object arg)
         {
-            Func<object, object, object> f;
-            if (!invokers.TryGetValue(m, out f)) invokers[m] = f = MakeInvoker(m);
-            return f(target, arg);
+            return GetInvoker(m)(target, arg);
         }
         static Func<object, object, object> MakeInvoker(MethodInfo m)
         {
@@ -248,14 +325,15 @@ namespace KNL
         static void TickPhase(int phase)
         {
             int previousPhase = dispatchPhase; dispatchPhase = phase;
+            bool anyDone = false;
             try
             {
                 int count = active.Count;
                 for (int i = 0; i < count; i++)
                 {
                     var st = active[i];
-                    if (st.done) continue;
-                    if (st.owner == null || !st.owner.gameObject.activeInHierarchy) { Finish(st); continue; }
+                    if (st.done) { anyDone = true; continue; }
+                    if (st.owner == null || !st.owner.gameObject.activeInHierarchy) { Finish(st); anyDone = true; continue; }
                     if (st.phase != phase) continue;
                     if (phase == 1 ? Time.s_FixedStepCount < st.resumeFixedStep : Time.frameCount < st.resumeFrame) continue;
                     if (st.waitUntil >= 0f && Time.time < st.waitUntil) continue;
@@ -264,18 +342,40 @@ namespace KNL
                     if (st.custom != null && st.custom.keepWaiting) continue;
                     long tC = Prof.Level > 1 ? Prof.Now() : 0;
                     Step(st);
+                    if (st.done) anyDone = true;
                     if (Prof.Level > 1) Prof.Add("    coroutine " + st.owner.GetType().Name + "." + (st.methodName ?? st.routine.GetType().Name), tC);
                 }
             }
             finally { dispatchPhase = previousPhase; }
             // In-place compaction includes iterators started during this dispatch.
-            active.RemoveAll(s => s.done);
+            if (anyDone)
+            {
+                int write = 0, total = active.Count;
+                for (int i = 0; i < total; i++)
+                {
+                    var s = active[i];
+                    if (!s.done) { if (write != i) active[write] = s; write++; }
+                }
+                if (write < total) active.RemoveRange(write, total - write);
+            }
         }
 
-        public static void Stop(MonoBehaviour o, IEnumerator r) { foreach (var s in active.ToArray()) if (s.owner == o && s.routine == r) Finish(s); }
+        public static void Stop(MonoBehaviour o, IEnumerator r)
+        {
+            int n = active.Count;
+            for (int i = 0; i < n; i++) { var s = active[i]; if (!s.done && s.owner == o && s.routine == r) Finish(s); }
+        }
         public static void Stop(MonoBehaviour o, Coroutine c) { if (c != null && c.state != null && c.state.owner == o) Finish(c.state); }
-        public static void Stop(MonoBehaviour o, string m) { foreach (var s in active.ToArray()) if (s.owner == o && s.methodName == m) Finish(s); }
-        public static void StopAll(MonoBehaviour o) { foreach (var s in active.ToArray()) if (ReferenceEquals(s.owner, o)) Finish(s); }
+        public static void Stop(MonoBehaviour o, string m)
+        {
+            int n = active.Count;
+            for (int i = 0; i < n; i++) { var s = active[i]; if (!s.done && s.owner == o && s.methodName == m) Finish(s); }
+        }
+        public static void StopAll(MonoBehaviour o)
+        {
+            int n = active.Count;
+            for (int i = 0; i < n; i++) { var s = active[i]; if (!s.done && ReferenceEquals(s.owner, o)) Finish(s); }
+        }
     }
 
     public static class Invokes

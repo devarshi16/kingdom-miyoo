@@ -74,7 +74,7 @@ namespace UnityEngine
         public RuntimeAnimatorController runtimeAnimatorController
         {
             get { return m_Controller; }
-            set { if (m_Controller == value) return; m_Controller = value; m_Rt = null; }
+            set { if (m_Controller == value) return; m_Controller = value; m_Rt = null; KNL.AnimationSystem.MarkAnimatorsDirty(); }
         }
         public bool hasBoundPlayables { get { return m_Controller != null; } }
         public bool isInitialized { get { return m_Controller != null; } }
@@ -140,7 +140,10 @@ namespace KNL
         public List<KeyValuePair<float, JObj>> events = new List<KeyValuePair<float, JObj>>();
         public AssetFile file;
         int totalCurves;
-        float[] lastKeyTime; float[][] lastCoef;
+        public bool pureSpriteClip;
+        public float[] pureTimes;
+        public Sprite[] pureSprites;
+        public uint pureSpritePath;
 
         public static ClipData Decode(AssetFile f, JObj d)
         {
@@ -195,7 +198,55 @@ namespace KNL
             c.pptrs = ((List<object>)b["pptrCurveMapping"]).Select(x => World.Resolve(f, x)).ToArray();
             var evs = d["m_Events"] as List<object>;
             if (evs != null) foreach (JObj e in evs) c.events.Add(new KeyValuePair<float, JObj>(Json.F(e, "time"), e));
+            if (c.bindings.Count == 1 && c.bindings[0].typeID == 212 && c.bindings[0].pptr
+                && c.denseCount == 0 && c.constCount == 0 && c.streamTimes.Count > 0)
+            {
+                bool allConstStep = true;
+                int targetCi = c.bindings[0].curveIndex;
+                int scount = c.streamTimes.Count;
+                var sprites = new Sprite[scount];
+                var times = new float[scount];
+                float curVal = 0f;
+                for (int fr = 0; fr < scount; fr++)
+                {
+                    times[fr] = c.streamTimes[fr];
+                    var idx = c.streamIdx[fr];
+                    var co = c.streamCoef[fr];
+                    for (int k = 0; k < idx.Length; k++)
+                    {
+                        if (idx[k] != targetCi) continue;
+                        if (co[k * 4] != 0f || co[k * 4 + 1] != 0f || co[k * 4 + 2] != 0f) { allConstStep = false; break; }
+                        curVal = co[k * 4 + 3];
+                    }
+                    if (!allConstStep) break;
+                    int pi = (int)(curVal + 0.5f);
+                    sprites[fr] = (pi >= 0 && pi < c.pptrs.Length) ? c.pptrs[pi] as Sprite : null;
+                }
+                if (allConstStep)
+                {
+                    c.pureSpriteClip = true;
+                    c.pureTimes = times;
+                    c.pureSprites = sprites;
+                    c.pureSpritePath = c.bindings[0].path;
+                }
+            }
             return c;
+        }
+
+        public int FindPureFrame(float t)
+        {
+            float time = start + t;
+            var times = pureTimes;
+            int n = times.Length;
+            if (n == 0 || time < times[0]) return -1;
+            int lo = 0, hi = n - 1;
+            while (lo < hi)
+            {
+                int mid = (lo + hi + 1) >> 1;
+                if (times[mid] <= time) lo = mid;
+                else hi = mid - 1;
+            }
+            return lo;
         }
 
         /// Sample all curves at clip-local time t (seconds from m_StartTime).
@@ -370,19 +421,56 @@ namespace KNL
         readonly Animator anim; readonly AnimControllerData c;
         readonly Dictionary<int, float> param = new Dictionary<int, float>();
         readonly int[] current; readonly float[] time; readonly float[] lastEvalTime;
+        readonly AnimationClip[] lastPureClip; readonly int[] lastPureFrame;
         readonly Dictionary<uint, Transform> pathCache = new Dictionary<uint, Transform>();
+        readonly Dictionary<uint, SpriteRenderer> srCache = new Dictionary<uint, SpriteRenderer>();
         float[] sample = new float[16];
         static readonly HashSet<string> warned = new HashSet<string>();
+
+        static readonly uint AttrColorR = (uint)Animator.StringToHash("m_Color.r");
+        static readonly uint AttrColorG = (uint)Animator.StringToHash("m_Color.g");
+        static readonly uint AttrColorB = (uint)Animator.StringToHash("m_Color.b");
+        static readonly uint AttrColorA = (uint)Animator.StringToHash("m_Color.a");
+        static readonly uint AttrFlipX = (uint)Animator.StringToHash("m_FlipX");
+        static readonly uint AttrFlipY = (uint)Animator.StringToHash("m_FlipY");
+        static readonly uint AttrEnabled = (uint)Animator.StringToHash("m_Enabled");
+        static readonly uint AttrIsActive = (uint)Animator.StringToHash("m_IsActive");
+        static readonly uint AttrAPX = (uint)Animator.StringToHash("m_AnchoredPosition.x");
+        static readonly uint AttrAPY = (uint)Animator.StringToHash("m_AnchoredPosition.y");
+        static readonly uint AttrSDX = (uint)Animator.StringToHash("m_SizeDelta.x");
+        static readonly uint AttrSDY = (uint)Animator.StringToHash("m_SizeDelta.y");
+        static readonly uint AttrAMinX = (uint)Animator.StringToHash("m_AnchorMin.x");
+        static readonly uint AttrAMinY = (uint)Animator.StringToHash("m_AnchorMin.y");
+        static readonly uint AttrAMaxX = (uint)Animator.StringToHash("m_AnchorMax.x");
+        static readonly uint AttrAMaxY = (uint)Animator.StringToHash("m_AnchorMax.y");
+        static readonly uint AttrPivX = (uint)Animator.StringToHash("m_Pivot.x");
+        static readonly uint AttrPivY = (uint)Animator.StringToHash("m_Pivot.y");
+        static readonly uint AttrLSX = (uint)Animator.StringToHash("m_LocalScale.x");
+        static readonly uint AttrLSY = (uint)Animator.StringToHash("m_LocalScale.y");
+        static readonly uint AttrLSZ = (uint)Animator.StringToHash("m_LocalScale.z");
+        static readonly uint AttrLPZ = (uint)Animator.StringToHash("m_LocalPosition.z");
 
         public AnimatorRuntime(Animator a)
         {
             anim = a; c = a.runtimeAnimatorController.Data;
             foreach (var kv in c.paramDefault) param[kv.Key] = kv.Value;
-            current = new int[c.layers.Count]; time = new float[c.layers.Count]; lastEvalTime = new float[c.layers.Count];
-            for (int i = 0; i < c.layers.Count; i++) { current[i] = c.layers[i].defaultState; EnterState(i); }
+            int n = c.layers.Count;
+            current = new int[n]; time = new float[n]; lastEvalTime = new float[n];
+            lastPureClip = new AnimationClip[n]; lastPureFrame = new int[n];
+            for (int i = 0; i < n; i++) { current[i] = c.layers[i].defaultState; lastPureFrame[i] = int.MinValue; EnterState(i); }
         }
         public void SetParam(int id, float v) { param[id] = v; }
         public float GetParam(int id) { float v; return param.TryGetValue(id, out v) ? v : 0f; }
+
+        SpriteRenderer SpriteTarget(uint pathHash)
+        {
+            SpriteRenderer sr;
+            if (srCache.TryGetValue(pathHash, out sr)) return sr;
+            var tr = Target(pathHash);
+            sr = tr != null ? tr.gameObject.GetComponent<SpriteRenderer>() : null;
+            srCache[pathHash] = sr;
+            return sr;
+        }
 
         AnimationClip ClipOf(AnimState s)
         {
@@ -470,7 +558,8 @@ namespace KNL
 
         public void Step(float dt)
         {
-            for (int li = 0; li < c.layers.Count; li++)
+            int layerCount = c.layers.Count;
+            for (int li = 0; li < layerCount; li++)
             {
                 var layer = c.layers[li];
                 var st = layer.states[current[li]];
@@ -482,22 +571,36 @@ namespace KNL
                 float norm = time[li] / len;
                 // transitions: any-state first, then the current state's
                 AnimTransition fire = null;
-                foreach (var t in layer.any) if ((t.canSelf || t.dest != current[li]) && CondsPass(t, norm)) { fire = t; break; }
-                if (fire == null) foreach (var t in st.transitions) if (CondsPass(t, norm)) { fire = t; break; }
+                var any = layer.any;
+                for (int i = 0; i < any.Count; i++)
+                {
+                    var t = any[i];
+                    if ((t.canSelf || t.dest != current[li]) && CondsPass(t, norm)) { fire = t; break; }
+                }
+                if (fire == null)
+                {
+                    var trs = st.transitions;
+                    for (int i = 0; i < trs.Count; i++)
+                        if (CondsPass(trs[i], norm)) { fire = trs[i]; break; }
+                }
                 if (fire != null && fire.dest >= 0 && fire.dest < layer.states.Count)
                 {
                     ConsumeTriggers(fire);
                     ExitState(li);
                     current[li] = fire.dest;
-                    var nclip = ClipOf(layer.states[fire.dest]);
-                    time[li] = fire.offset * (nclip != null ? nclip.length : 1f);
+                    st = layer.states[fire.dest];
+                    clip = ClipOf(st);
+                    time[li] = fire.offset * (clip != null ? clip.length : 1f);
                     prev = time[li];
+                    lastPureFrame[li] = int.MinValue;
                     EnterState(li);
                 }
-                Events(li, prev, time[li]);
-                Apply(li);
-                foreach (var bi in layer.states[current[li]].behaviours)
-                { var b = bi < c.behaviours.Count ? c.behaviours[bi] : null; if (b != null) Safe(() => b.OnStateUpdate(anim, Info(li), li)); }
+                if (clip != null && clip.m_Data != null && clip.m_Data.events.Count > 0 && time[li] > prev)
+                    Events(clip, prev, time[li]);
+                Apply(li, clip);
+                var behs = layer.states[current[li]].behaviours;
+                for (int i = 0; i < behs.Count; i++)
+                { int bi = behs[i]; var b = bi < c.behaviours.Count ? c.behaviours[bi] : null; if (b != null) Safe(() => b.OnStateUpdate(anim, Info(li), li)); }
             }
         }
 
@@ -508,13 +611,14 @@ namespace KNL
             return clip.isLooping ? Mathf.Repeat(t, len) : Mathf.Clamp(t, 0f, len);
         }
 
-        void Events(int li, float from, float to)
+        void Events(AnimationClip clip, float from, float to)
         {
-            var clip = ClipOf(c.layers[li].states[current[li]]);
             if (clip == null || clip.m_Data == null || clip.m_Data.events.Count == 0 || to <= from) return;
             float len = clip.length; if (len <= 0) return;
-            foreach (var e in clip.m_Data.events)
+            var evs = clip.m_Data.events;
+            for (int i = 0; i < evs.Count; i++)
             {
+                var e = evs[i];
                 // fire every crossing of e.Key in (from, to] over looped time
                 float k = e.Key;
                 float first = clip.isLooping ? Mathf.Floor((from - k) / len) + 1 : 0;
@@ -551,17 +655,42 @@ namespace KNL
             }
         }
 
-        void Apply(int li)
+        void Apply(int li) { lastPureFrame[li] = int.MinValue; Apply(li, ClipOf(c.layers[li].states[current[li]])); }
+        void Apply(int li, AnimationClip clip)
         {
-            var clip = ClipOf(c.layers[li].states[current[li]]);
             if (clip == null || clip.m_Data == null) return;
             var d = clip.m_Data;
+            float lt = LocalTime(clip, time[li]);
+            if (d.pureSpriteClip)
+            {
+                int fr = d.FindPureFrame(lt);
+                if (ReferenceEquals(lastPureClip[li], clip) && lastPureFrame[li] == fr) return;
+                lastPureClip[li] = clip;
+                lastPureFrame[li] = fr;
+                var sr = SpriteTarget(d.pureSpritePath);
+                if (sr != null)
+                {
+                    var sp = fr >= 0 ? d.pureSprites[fr] : (d.pptrs.Length > 0 ? d.pptrs[0] as Sprite : null);
+                    if (!ReferenceEquals(sr.m_Sprite, sp))
+                    {
+                        sr.m_Sprite = sp;
+                        if (sr.m_InStaticChunk) RenderSystem.DemoteSprite(sr);
+                    }
+                }
+                return;
+            }
+            lastPureClip[li] = null;
+            lastPureFrame[li] = int.MinValue;
             if (sample.Length < d.CurveCount) sample = new float[d.CurveCount + 8];
-            d.Sample(LocalTime(clip, time[li]), sample);
-            foreach (var b in d.bindings) ApplyBinding(b, d);
+            d.Sample(lt, sample);
+            var bindings = d.bindings;
+            for (int i = 0; i < bindings.Count; i++) ApplyBinding(bindings[i], d);
             // UI graphics rebuild their mesh after animation writes (UIBehaviour.OnDidApplyAnimationProperties)
-            foreach (var mb in touched) Reflect.InvokeMessage(mb, "OnDidApplyAnimationProperties", null);
-            touched.Clear();
+            if (touched.Count > 0)
+            {
+                foreach (var mb in touched) Reflect.InvokeMessage(mb, "OnDidApplyAnimationProperties", null);
+                touched.Clear();
+            }
         }
         readonly HashSet<MonoBehaviour> touched = new HashSet<MonoBehaviour>();
 
@@ -588,28 +717,38 @@ namespace KNL
         static readonly string[] SrFloatProps = { "m_Color.r", "m_Color.g", "m_Color.b", "m_Color.a" };
         void ApplyBinding(ClipBinding b, ClipData d)
         {
-            var tr = Target(b.path);
-            if (tr == null) return;
             float v = sample[b.curveIndex];
             switch (b.typeID)
             {
                 case 212:   // SpriteRenderer
                 {
-                    var sr = tr.gameObject.GetComponent<SpriteRenderer>();
+                    var sr = SpriteTarget(b.path);
                     if (sr == null) return;
-                    if (b.pptr) { int i = (int)(v + 0.5f); if (i >= 0 && i < d.pptrs.Length) sr.m_Sprite = d.pptrs[i] as Sprite; return; }
-                    if (b.attribute == H("m_Color.r")) sr.m_Color.r = v;
-                    else if (b.attribute == H("m_Color.g")) sr.m_Color.g = v;
-                    else if (b.attribute == H("m_Color.b")) sr.m_Color.b = v;
-                    else if (b.attribute == H("m_Color.a")) sr.m_Color.a = v;
-                    else if (b.attribute == H("m_FlipX")) sr.m_FlipX = v > 0.5f;
-                    else if (b.attribute == H("m_FlipY")) sr.m_FlipY = v > 0.5f;
-                    else if (b.attribute == H("m_Enabled")) sr.m_RendererEnabled = v > 0.5f;
-                    else Warn("SpriteRenderer attr " + b.attribute);
+                    if (b.pptr)
+                    {
+                        int i = (int)(v + 0.5f);
+                        if (i >= 0 && i < d.pptrs.Length)
+                        {
+                            var sp = d.pptrs[i] as Sprite;
+                            if (!ReferenceEquals(sr.m_Sprite, sp)) { sr.m_Sprite = sp; if (sr.m_InStaticChunk) RenderSystem.DemoteSprite(sr); }
+                        }
+                        return;
+                    }
+                    uint a = b.attribute;
+                    if (a == AttrColorR) sr.m_Color.r = v;
+                    else if (a == AttrColorG) sr.m_Color.g = v;
+                    else if (a == AttrColorB) sr.m_Color.b = v;
+                    else if (a == AttrColorA) sr.m_Color.a = v;
+                    else if (a == AttrFlipX) { bool fx = v > 0.5f; if (sr.m_FlipX != fx) { sr.m_FlipX = fx; if (sr.m_InStaticChunk) RenderSystem.DemoteSprite(sr); } }
+                    else if (a == AttrFlipY) { bool fy = v > 0.5f; if (sr.m_FlipY != fy) { sr.m_FlipY = fy; if (sr.m_InStaticChunk) RenderSystem.DemoteSprite(sr); } }
+                    else if (a == AttrEnabled) sr.enabled = v > 0.5f;
+                    else Warn("SpriteRenderer attr " + a);
                     return;
                 }
                 case 4:     // Transform
                 {
+                    var tr = Target(b.path);
+                    if (tr == null) return;
                     float x = sample[b.curveIndex], y = sample[b.curveIndex + 1], z = sample[b.curveIndex + 2];
                     if (b.attribute == 1) tr.m_LocalPosition = new Vector3(x, y, z);
                     else if (b.attribute == 2) tr.m_LocalRotation = new Quaternion(x, y, z, sample[b.curveIndex + 3]);
@@ -618,15 +757,22 @@ namespace KNL
                     return;
                 }
                 case 1:     // GameObject
-                    if (b.attribute == H("m_IsActive")) { bool on = v > 0.5f; if (tr.gameObject.m_IsActive != on) tr.gameObject.SetActive(on); }
+                {
+                    var tr = Target(b.path);
+                    if (tr == null) return;
+                    if (b.attribute == AttrIsActive) { bool on = v > 0.5f; if (tr.gameObject.m_IsActive != on) tr.gameObject.SetActive(on); }
                     return;
+                }
                 case 114:   // MonoBehaviour field (plain, struct component like m_Color.r, or object reference curve)
                 {
-                    foreach (var comp in tr.gameObject.m_Components)
+                    var tr = Target(b.path);
+                    if (tr == null) return;
+                    var comps = tr.gameObject.m_Components;
+                    for (int ci = 0; ci < comps.Count; ci++)
                     {
-                        var mb = comp as MonoBehaviour;
+                        var mb = comps[ci] as MonoBehaviour;
                         if (mb == null) continue;
-                        if (b.attribute == H("m_Enabled")) { mb.enabled = v > 0.5f; return; }
+                        if (b.attribute == AttrEnabled) { mb.enabled = v > 0.5f; return; }
                         var fp = FieldFor(mb.GetType(), b.attribute);
                         if (fp.f == null) continue;
                         if (b.pptr)
@@ -645,31 +791,33 @@ namespace KNL
                 }
                 case 224:   // RectTransform
                 {
-                    var rt = tr as RectTransform;
+                    var rt = Target(b.path) as RectTransform;
                     if (rt == null) return;
                     uint a = b.attribute;
-                    if (a == H("m_AnchoredPosition.x")) { var ap = rt.anchoredPosition; ap.x = v; rt.anchoredPosition = ap; }
-                    else if (a == H("m_AnchoredPosition.y")) { var ap = rt.anchoredPosition; ap.y = v; rt.anchoredPosition = ap; }
-                    else if (a == H("m_SizeDelta.x")) { var sd = rt.m_SizeDelta; sd.x = v; rt.sizeDelta = sd; }
-                    else if (a == H("m_SizeDelta.y")) { var sd = rt.m_SizeDelta; sd.y = v; rt.sizeDelta = sd; }
-                    else if (a == H("m_AnchorMin.x")) { var q = rt.m_AnchorMin; q.x = v; rt.anchorMin = q; }
-                    else if (a == H("m_AnchorMin.y")) { var q = rt.m_AnchorMin; q.y = v; rt.anchorMin = q; }
-                    else if (a == H("m_AnchorMax.x")) { var q = rt.m_AnchorMax; q.x = v; rt.anchorMax = q; }
-                    else if (a == H("m_AnchorMax.y")) { var q = rt.m_AnchorMax; q.y = v; rt.anchorMax = q; }
-                    else if (a == H("m_Pivot.x")) { var q = rt.m_Pivot; q.x = v; rt.pivot = q; }
-                    else if (a == H("m_Pivot.y")) { var q = rt.m_Pivot; q.y = v; rt.pivot = q; }
-                    else if (a == H("m_LocalScale.x")) { var q = rt.m_LocalScale; q.x = v; rt.m_LocalScale = q; }
-                    else if (a == H("m_LocalScale.y")) { var q = rt.m_LocalScale; q.y = v; rt.m_LocalScale = q; }
-                    else if (a == H("m_LocalScale.z")) { var q = rt.m_LocalScale; q.z = v; rt.m_LocalScale = q; }
-                    else if (a == H("m_LocalPosition.z")) { var q = rt.m_LocalPosition; q.z = v; rt.m_LocalPosition = q; }
+                    if (a == AttrAPX) { var ap = rt.anchoredPosition; ap.x = v; rt.anchoredPosition = ap; }
+                    else if (a == AttrAPY) { var ap = rt.anchoredPosition; ap.y = v; rt.anchoredPosition = ap; }
+                    else if (a == AttrSDX) { var sd = rt.m_SizeDelta; sd.x = v; rt.sizeDelta = sd; }
+                    else if (a == AttrSDY) { var sd = rt.m_SizeDelta; sd.y = v; rt.sizeDelta = sd; }
+                    else if (a == AttrAMinX) { var q = rt.m_AnchorMin; q.x = v; rt.anchorMin = q; }
+                    else if (a == AttrAMinY) { var q = rt.m_AnchorMin; q.y = v; rt.anchorMin = q; }
+                    else if (a == AttrAMaxX) { var q = rt.m_AnchorMax; q.x = v; rt.anchorMax = q; }
+                    else if (a == AttrAMaxY) { var q = rt.m_AnchorMax; q.y = v; rt.anchorMax = q; }
+                    else if (a == AttrPivX) { var q = rt.m_Pivot; q.x = v; rt.pivot = q; }
+                    else if (a == AttrPivY) { var q = rt.m_Pivot; q.y = v; rt.pivot = q; }
+                    else if (a == AttrLSX) { var q = rt.m_LocalScale; q.x = v; rt.m_LocalScale = q; }
+                    else if (a == AttrLSY) { var q = rt.m_LocalScale; q.y = v; rt.m_LocalScale = q; }
+                    else if (a == AttrLSZ) { var q = rt.m_LocalScale; q.z = v; rt.m_LocalScale = q; }
+                    else if (a == AttrLPZ) { var q = rt.m_LocalPosition; q.z = v; rt.m_LocalPosition = q; }
                     else if (a == 1 || a == 3) { float x = sample[b.curveIndex], y = sample[b.curveIndex + 1], z = sample[b.curveIndex + 2]; if (a == 1) rt.m_LocalPosition = new Vector3(x, y, z); else rt.m_LocalScale = new Vector3(x, y, z); }
                     else Warn("RectTransform attr " + a);
                     return;
                 }
                 default:
                 {
+                    var tr = Target(b.path);
+                    if (tr == null) return;
                     // Behaviour enable flags on other components (Collider2D, etc.)
-                    if (b.attribute == H("m_Enabled"))
+                    if (b.attribute == AttrEnabled)
                         foreach (var comp in tr.gameObject.m_Components)
                         {
                             var bh = comp as Behaviour;
@@ -718,9 +866,13 @@ namespace KNL
 
     public static class AnimationSystem
     {
-        public static void Step()
+        static int s_Version = 1, s_BuiltVersion = -1, s_BuiltTopo = -1;
+        static readonly List<Animator> s_Active = new List<Animator>();
+        public static void MarkAnimatorsDirty() { unchecked { s_Version++; } }
+
+        static void RebuildActive()
         {
-            float dt = Time.deltaTime;
+            s_Active.Clear();
             var all = Animator.s_All;
             int count = all.Count;
             for (int i = 0; i < count; i++)
@@ -729,8 +881,26 @@ namespace KNL
                 if (a == null || a.m_Destroyed || !a.m_Enabled || a.m_Controller == null) continue;
                 var g = a.m_GameObject;
                 if (g == null || g.m_Destroyed || !g.activeInHierarchy) continue;
+                s_Active.Add(a);
+            }
+            s_BuiltVersion = s_Version;
+            s_BuiltTopo = GameObject.s_ActiveTopologyVersion;
+        }
+
+        public static void Step()
+        {
+            if (s_BuiltVersion != s_Version || s_BuiltTopo != GameObject.s_ActiveTopologyVersion) RebuildActive();
+            float dt = Time.deltaTime;
+            float udt = Time.unscaledDeltaTime;
+            int count = s_Active.Count;
+            for (int i = 0; i < count; i++)
+            {
+                var a = s_Active[i];
+                if (a == null || a.m_Destroyed || !a.m_Enabled || a.m_Controller == null) continue;
+                var g = a.m_GameObject;
+                if (g == null || g.m_Destroyed || !g.activeInHierarchy) continue;
                 var rt = a.Rt;
-                if (rt != null) { try { rt.Step(a.m_UpdateMode == AnimatorUpdateMode.UnscaledTime ? Time.unscaledDeltaTime : dt); } catch (Exception e) { Lifecycle.Fail(a, "Animator", e); } }
+                if (rt != null) { try { rt.Step(a.m_UpdateMode == AnimatorUpdateMode.UnscaledTime ? udt : dt); } catch (Exception e) { Lifecycle.Fail(a, "Animator", e); } }
             }
         }
     }

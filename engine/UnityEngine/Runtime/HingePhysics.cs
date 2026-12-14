@@ -103,9 +103,11 @@ public static class HingePhysics {
         return new Vector2(xx>1e-10f?-c.x/xx:0,yy>1e-10f?-c.y/yy:0);
     }
     public static void Solve(int positionIterations=12,int velocityIterations=8) {
-        if(links.Count==0)return;
+        int linkCount=links.Count;
+        if(linkCount==0)return;
         foreach(var b in bodies)b.Capture();
-        for(int iteration=0;iteration<positionIterations;iteration++)foreach(var l in links) {
+        for(int iteration=0;iteration<positionIterations;iteration++)for(int k=0;k<linkCount;k++) {
+            var l=links[(iteration&1)==0?k:linkCount-1-k];
             var a=l.a;var b=l.b;
             var ra=a.Offset(l.joint.anchor-a.rb.m_CenterOfMass);
             var rb=b!=null?b.Offset(l.joint.connectedAnchor-b.rb.m_CenterOfMass):Vector2.zero;
@@ -115,7 +117,8 @@ public static class HingePhysics {
             a.center+=new Vector2(impulse.x*a.mx,impulse.y*a.my);a.angle+=a.inertia*Cross(ra,impulse);
             if(b!=null){b.center-=new Vector2(impulse.x*b.mx,impulse.y*b.my);b.angle-=b.inertia*Cross(rb,impulse);}
         }
-        for(int iteration=0;iteration<velocityIterations;iteration++)foreach(var l in links) {
+        for(int iteration=0;iteration<velocityIterations;iteration++)for(int k=0;k<linkCount;k++) {
+            var l=links[(iteration&1)==0?k:linkCount-1-k];
             var a=l.a;var b=l.b;
             var ra=a.Offset(l.joint.anchor-a.rb.m_CenterOfMass);var rb=b!=null?b.Offset(l.joint.connectedAnchor-b.rb.m_CenterOfMass):Vector2.zero;
             var va=a.rb.velocity+Spin(a.rb.angularVelocity*Mathf.Deg2Rad,ra);

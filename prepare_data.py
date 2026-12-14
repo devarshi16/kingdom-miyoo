@@ -14,6 +14,7 @@ import traceback
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "tools"))
 from data_checks import GAME_DLLS, digest, validate_extraction, validate_pack, validate_source
+from make_scraper_art import generate_scraper_art
 
 
 def find_kingdom_data(path_str=None):
@@ -128,6 +129,11 @@ def install_candidate(pack_dir, data_dir, out_root, manifest):
         shortcuts = HERE / "Roms/PORTS/Shortcuts"
         if shortcuts.exists():
             shutil.copytree(shortcuts, out_root / "Roms/PORTS/Shortcuts", dirs_exist_ok=True)
+        img_out = out_root / "Roms/PORTS/Imgs/Kingdom New Lands.png"
+        try:
+            generate_scraper_art(img_out, pack_path=stage / "data/kingdom.knlpack")
+        except Exception as err:
+            print("Note: scraper art generation skipped: " + str(err), flush=True)
         backup = target.with_name("KingdomNewLands.backup-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f"))
         had_target = target.exists()
         if had_target:

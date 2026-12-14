@@ -79,6 +79,10 @@ bash "$ROOT/tools/run.sh" native_import/build.py --target miyoo --out "$GAME" --
 
 cp "$HERE/miyoo/knl.sh" "$GAME/"
 cp "$HERE/miyoo/Kingdom New Lands.port" "$OUT/Roms/PORTS/Shortcuts/Strategy/"
+if [ "$RUNTIME_ONLY" = 0 ] && [ -f "$GAME/data/kingdom.knlpack" ]; then
+  echo "== scraper art (generated from your device pack; never share)"
+  bash "$ROOT/tools/run.sh" make_scraper_art.py --pack "$GAME/data/kingdom.knlpack" --out "$OUT/Roms/PORTS/Imgs/Kingdom New Lands.png"
+fi
 echo "ok -> $OUT  (copy Roms/ to the SD card root)"
 
 if [ $PUSH = 1 ]; then

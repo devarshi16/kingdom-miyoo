@@ -370,3 +370,15 @@ Keep 50 Hz mechanics and original world coin/arrow/siege behavior. Enemy casts k
 Release 1.1.0 retains the tested rc6 runtime. Keep the README centered on player installation, controls, saves and help; move build/validation procedures to DEVELOPMENT.md. Optional PC preparation belongs at the end, followed by supported data. Include an AI-assisted installation prompt without requiring the development skill.
 
 The owner explicitly supplied a device photo and recording for public documentation and release media. These selected presentation captures may be published; extracted assets, original assemblies, packs, saves and unrelated private QA captures remain excluded. Preserve original recordings, remove personal location/device metadata from sharing copies, label installation footage as the finishing stage, and keep GIF export frame rate distinct from measured game FPS.
+
+## D27 — Lean manual-install release ZIP (implemented in 1.2.0)
+
+Following GitHub issue #1, the SD-card release ZIP contains only `Roms/` (runtime, importer, shortcut, and required notices/licenses under `Roms/PORTS/Games/KingdomNewLands/`). PC setup scripts (`prepare_data.py`, `setup*`, `tools/`) and docs remain in the repository instead of cluttering the SD card root.
+
+## D28 — 1.2.0 performance, catapult stability, scraper art & Miyoo button
+
+- **Base clock:** `knl.sh` defaults to `1500 MHz` (`KNL_CPU_MHZ`) via OnionOS `cpuclock` and restores the original clock (`>= 1200 MHz` under `ondemand`) and governor on exit.
+- **Engine & static coins:** Broadphase static/dynamic merge, wide/narrow collider query partitioning, incremental 1D static sprite chunking, per-callback lifecycle snapshots, and static coins in Lite mode (`KNL_STATIC_COINS`, default on in `lite`).
+- **Catapult drift fix:** `Physics2D.Step` pivots rigid-body rotation around `worldCenterOfMass` with symmetric Gauss-Seidel hinge solving so off-center CoM catapults stay behind the outer wall.
+- **Scraper art:** Generated locally from owned game data (`Roms/PORTS/Imgs/Kingdom New Lands.png`, `256x360`) by both PC setup and the on-device importer; never bundled in git or releases.
+- **Miyoo button:** Clean tap of the center Menu button runs Save + Quit (ignoring `Menu + Volume/Start/Select/L/R` chords).

@@ -20,13 +20,11 @@ RUNTIME += ["importer/" + n for n in ("NativeImporter.exe", "Mono.Cecil.dll", "u
                                    "supported_build.json", "build-id.txt", "runtime.json")]
 RUNTIME += ["importer/licenses/" + n for n in ("Mono.Cecil-LICENSE", "Pillow-LICENSE", "UnityPy-LICENSE",
              "libogg-COPYING", "libvorbis-COPYING", "vgmstream-COPYING")]
-PLAYER = ["prepare_data.py", "setup_windows.bat", "setup.sh", "setup_gui.py", "README.md", "docs/DEVELOPMENT.md", "docs/DECISIONS.md", "docs/RELEASE-NOTES-1.1.0.md", "docs/media/README.md", "docs/media/first-launch.jpg", "docs/media/first-launch.gif", "docs/media/gameplay.gif", "VERSION", "THIRD_PARTY_NOTICES.md", "docs/TESTING.md",
-          "docs/VALIDATION-1.1.0-rc6.md", "docs/evidence/rc6-device-stress.csv", "docs/evidence/rc6-combat-regression.json",
-          "docs/evidence/rc6-realtime-throughput.csv", "docs/images/import-progress.png", "docs/evidence/rc6-import-parity.json", "docs/evidence/rc6-native-import-device.json",
-          "docs/LITE-VISUALS.md", "docs/POUCH-COUNTER.md", "docs/VALIDATION-1.1.0-rc4.md", "docs/VALIDATION-1.1.0-rc5.md", "docs/ON_DEVICE_IMPORT.md", "docs/PERFORMANCE-BUDGET.xlsx", "docs/evidence/rc5-device-throughput.csv",
-          "docs/evidence/rc4-device-throughput.csv", "docs/evidence/render-camera-findings.json", "docs/evidence/original-pouch-20.csv", "docs/evidence/original-pouch-20.json",
-          "tools/reference_pouch/README.md", "tools/reference_pouch/OriginalPouchTrials.cs", "tools/reference_pouch/Instrument.cs",
-          "tools/convert.py", "tools/pack.py", "tools/recover_ui_fontdata.py", "tools/data_checks.py", "tools/supported_build.json", "tools/requirements.txt", "licenses/GCC-COPYING3", "licenses/GCC-COPYING.RUNTIME"]
+PORT_NOTICES = {
+    "THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md",
+    "licenses/GCC-COPYING3": "licenses/GCC-COPYING3",
+    "licenses/GCC-COPYING.RUNTIME": "licenses/GCC-COPYING.RUNTIME",
+}
 
 
 def main():
@@ -40,15 +38,14 @@ def main():
         payload[GAME + name] = (args.build / GAME / name).read_bytes()
     shortcut = "Roms/PORTS/Shortcuts/Strategy/Kingdom New Lands.port"
     payload[shortcut] = (ROOT / "engine/miyoo/Kingdom New Lands.port").read_bytes()
-    for name in PLAYER:
-        payload[name] = (ROOT / name).read_bytes()
+    for src, dst in PORT_NOTICES.items():
+        payload[GAME + dst] = (ROOT / src).read_bytes()
     payload[GAME + "COPY_GAME_FILES_HERE.txt"] = b"Copy your complete original Kingdom_Data folder here, beside knl.sh. Launch Kingdom New Lands in Ports; first launch prepares the game files. See README.md.\n"
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     dirty = bool(subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT))
     manifest = {"version": version, "source_commit": commit, "source_modified": dirty,
-                "status": "experimental; full gameplay validation pending",
                 "files": {n: hashlib.sha256(b).hexdigest() for n, b in sorted(payload.items())}}
-    payload["release-manifest.json"] = (json.dumps(manifest, indent=2) + "\n").encode()
+    payload[GAME + "release-manifest.json"] = (json.dumps(manifest, indent=2) + "\n").encode()
     args.out.mkdir(parents=True, exist_ok=True)
     destination = args.out / ("KingdomNewLands-MiyooMini-" + version + ".zip")
     temporary = destination.with_suffix(".zip.tmp")

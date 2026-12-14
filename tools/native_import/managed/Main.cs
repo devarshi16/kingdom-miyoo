@@ -21,7 +21,11 @@ namespace KNL.Import
                     using (var fileLock = new PreparationLock(Path.Combine(root, ".prepare.lock"))) {
                     Transaction.Recover(root);
                     RuntimeIntegrity.Verify(root, resources);
-                    return Transaction.IsReady(root) && RuntimeIntegrity.GameLogicMatches(root, resources) ? 0 : 10;
+                    if (Transaction.IsReady(root) && RuntimeIntegrity.GameLogicMatches(root, resources)) {
+                        ScraperArt.EnsureForInstall(root);
+                        return 0;
+                    }
+                    return 10;
                     }
                 }
                 using (var screen = new Screen(Array.IndexOf(args, "--window") >= 0)){
