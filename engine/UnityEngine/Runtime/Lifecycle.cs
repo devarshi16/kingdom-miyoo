@@ -228,6 +228,9 @@ namespace KNL
             {
                 foreach (var c in g.m_Components.ToArray())
                 {
+                    // Unity drops the physics body on deactivation; a pooled item must not keep flying.
+                    var body = c as Rigidbody2D;
+                    if (body != null) { body.m_Velocity = Vector2.zero; body.m_AngularVelocity = 0f; }
                     var mb = c as MonoBehaviour;
                     BehaviourState s;
                     if (mb == null) continue;

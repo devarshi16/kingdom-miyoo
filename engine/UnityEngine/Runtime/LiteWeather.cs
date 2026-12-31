@@ -7,7 +7,7 @@ using UnityEngine;
 
 namespace KNL {
 public static class LiteWeather {
-    public const int MaxRainDrops = 40, MaxSnowFlakes = 20, MaxWaterHighlights = 24;
+    public const int MaxRainDrops = 96, MaxSnowFlakes = 20, MaxWaterHighlights = 24;
     const float EmitThreshold = 0.1f;
     const BindingFlags Instance = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
     static MonoBehaviour blender, world, player;
@@ -123,6 +123,8 @@ public static class LiteWeather {
         if (w > 0 && h > 0) Native.knl_quad_gradient(x, y, x + w, y + h, color, color, color, color, 0);
     }
 
+    static float RainSpeed(int index) { return ((index & 1) == 0 ? 640f : 448f) * (0.9f + 0.2f * rainX[index]); }
+
     /// Pure deterministic placement helper. Passing the same scaled time (as Unity does while
     /// paused) yields the same point; no Unity random state or game weather state is touched.
     public static Vector2 ParticlePosition(bool snow, int index, float time, float width, float height, float windDrift) {
@@ -134,8 +136,11 @@ public static class LiteWeather {
                 Mod(snowY[index] * height + time * 18f, height));
         }
         index = Mathf.Clamp(index, 0, MaxRainDrops - 1);
-        return new Vector2(Mod(rainX[index] * width + time * windDrift * 32f, width),
-            Mod(rainY[index] * height + time * 92f, height));
+        // Original Rain Near / Rain Far fall at 20 and 14 units/s (32 px per unit); odd drops are far.
+        float speed = RainSpeed(index), fallen = rainY[index] * height + time * speed;
+        // A new column each time a drop wraps, so the same streaks don't visibly repeat.
+        float column = Seed(index, 17 + ((int)Math.Floor(fallen / height) & 1023));
+        return new Vector2(Mod(column * width + time * windDrift * 32f, width), Mod(fallen, height));
     }
 
     /// Draw only while a gameplay player is active, independently of wallet display. Time.time is
@@ -147,7 +152,13 @@ public static class LiteWeather {
         float width = Math.Max(1, RenderSystem.Width), height = Math.Max(1, RenderSystem.Height), time = Time.time;
         for (int i = 0; i < state.rainDrops; i++) {
             var p = ParticlePosition(false, i, time, width, height, state.windDrift);
-            Rect(p.x, p.y, 1, 4, 0xA8B9D8F0u);
+            bool near = (i & 1) == 0;
+            int half = near ? 5 : 3;
+            uint color = near ? 0xB09C9C9Cu : 0x6098989Fu;
+            // Two offset halves lean the streak with the wind.
+            float lean = state.windDrift * 32f / RainSpeed(i) * half;
+            Rect(p.x, p.y, 1, half, color);
+            Rect(p.x + lean, p.y + half, 1, half, color);
         }
         for (int i = 0; i < state.snowFlakes; i++) {
             var p = ParticlePosition(true, i, time, width, height, state.windDrift);

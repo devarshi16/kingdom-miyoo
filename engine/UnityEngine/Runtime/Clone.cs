@@ -52,6 +52,9 @@ namespace KNL
                     nc.m_Destroyed = false; nc.m_InstanceID = 0; nc.EnsureId();
                     nc.m_GameObject = ng; nc.name = ng.name;
                     ng.m_Components.Add(nc);
+                    // The source's draw-list membership is not the copy's; keeping it leaves the copy undrawn.
+                    var sprite = nc as SpriteRenderer;
+                    if (sprite != null) sprite.m_InStaticChunk = sprite.m_InDynamicList = false;
                     RegisterSceneComponent(nc);
                     var tr = nc as Transform;
                     if (tr != null) { ng.m_Transform = tr; tr.m_Children = new List<Transform>(); tr.m_Parent = null; tr.ResetMatrixCache(); }
