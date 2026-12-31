@@ -51,6 +51,8 @@ echo "== Mono runtime + the BCL assemblies the game loads"
 cp "$MONO_ROOT/usr/bin/mono-sgen" "$GAME/mono/bin/"
 cp "$MONO_ROOT/usr/lib/libmono-native.so.0.0.0" "$GAME/mono/lib/libmono-native.so"
 cp "$MONO_ROOT/etc/mono/config" "$GAME/mono/etc/mono/"
+sed -i 's|^<configuration>$|&\n\t<dllmap dll="CSteamworks" target="libknlcore.so"/>|' "$GAME/mono/etc/mono/config"
+grep -q CSteamworks "$GAME/mono/etc/mono/config"
 cp "$MONO_ROOT/usr/share/doc/mono-runtime-common/copyright" "$GAME/mono/COPYRIGHT"
 for a in mscorlib System System.Core System.Xml System.Configuration Mono.Security; do
   cp "$MONO_ROOT/usr/lib/mono/4.5/$a.dll" "$GAME/mono/lib/mono/4.5/"

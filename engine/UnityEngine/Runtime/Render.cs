@@ -734,11 +734,13 @@ namespace KNL
             if (ag < 0) ag = 0; else if (ag > 255) ag = 255;
             if (ab < 0) ab = 0; else if (ab > 255) ab = 255;
             int flags = (si.recolor ? 1 : 0) | (si.additive ? 2 : 0);
-            // Full mode interpolates four vertex samples. Lite samples the trimmed image center
-            // once, retaining ambient/night lighting and hit overlays while allowing flat palette
+            // Full mode interpolates four vertex samples, as does Lite for wide ground strips, where
+            // one sample per sprite shows hard-edged blocks of torch light. Lite otherwise samples
+            // the trimmed image center once, retaining ambient/night lighting and hit overlays while allowing flat palette
             // shading in the native blitter. Geometry, alpha and recoloring remain unchanged.
             float keep = 1f - ov.a;
-            if (s_ActiveLightCount == 0 || resp == 0f || VisualQuality.Lite)
+            bool strip = sd.imgW >= 128 && sd.imgH <= 64;
+            if (s_ActiveLightCount == 0 || resp == 0f || VisualQuality.Lite && !strip)
             {
                 var amb = RenderSettings.s_AmbientSky;
                 if (s_ActiveLightCount > 0 && resp != 0f && VisualQuality.Lite)
@@ -759,9 +761,14 @@ namespace KNL
                 if (Prof.Level > 1) Prof.Add("  sprite blit lit (C)", tl);
                 return;
             }
+            // Strips take corner samples per 32 px column: a torch between the two ends of a
+            // 4-unit ground tile would otherwise barely light it.
+            int columns = strip && b == 0f && c == 0f ? sd.imgW / 32 : 1;
+            for (int column = 0; column < columns; column++)
+            {
             for (int corner = 0; corner < 4; corner++)
             {
-                float cu = (corner & 1) != 0 ? sd.imgW : 0, cv = (corner & 2) != 0 ? sd.imgH : 0;
+                float cu = sd.imgW * (column + (corner & 1)) / (float)columns, cv = (corner & 2) != 0 ? sd.imgH : 0;
                 var wp = m.MultiplyPoint3x4(new Vector3(sx * (sd.offX + cu - px) * inv, sy * (sd.offY + sd.imgH - cv - py) * inv, 0));
                 Color vl = VertexLight(wp);
                 mul12[corner * 3] = Mathf.Max(0, (int)(keep * (1f + resp * (vl.r - 1f)) * 256f));
@@ -770,8 +777,10 @@ namespace KNL
             }
             add3[0] = ar; add3[1] = ag; add3[2] = ab;
             long tl2 = Prof.Level > 1 ? Prof.Now() : 0;
-            Native.knl_draw_lit(tex, a, b, c, d, tx, ty, tint, mul12, add3, ra.ToRGBA32(), rb.ToRGBA32(), flags);
+            Native.knl_draw_lit(tex, a, b, c, d, tx, ty, tint, mul12, add3, ra.ToRGBA32(), rb.ToRGBA32(),
+                columns > 1 ? flags | column << 8 | columns << 16 : flags);
             if (Prof.Level > 1) Prof.Add("  sprite blit lit (C)", tl2);
+            }
         }
         static readonly int[] mul12 = new int[12], add3 = new int[3];
 

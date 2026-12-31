@@ -91,6 +91,18 @@ class SpriteLightingRegression {
             Case("lite no lights",renderer,data,texture,matrix,true,new Vector4[0],ambient,.8f,overlay,ra,rb,1,directory);
             material.SetFloat("_AmbientResponse",0);Case("full zero response",renderer,data,texture,matrix,false,lights,ambient,0,overlay,ra,rb,1,directory);
             Case("lite zero response",renderer,data,texture,matrix,true,lights,ambient,0,overlay,ra,rb,1,directory);
+            var wide=new byte[128*32*4];for(int i=0;i<wide.Length;i++)wide[i]=(byte)(i%4==3?255:90);
+            var strip=new SpriteData{rect=new Rect(0,0,128,32),pivot=new Vector2(0,0),ppu=32,imgW=128,imgH=32};Set(strip,"tex",Native.knl_tex_create(128,32,wide));
+            typeof(SpriteData).GetMethod("CacheBounds",Private).Invoke(strip,null);
+            var bank=new GameObject("ground strip").AddComponent<SpriteRenderer>();var bankSprite=new Sprite();Set(bankSprite,"data",strip);bank.sprite=bankSprite;bank.sharedMaterial=material;material.SetFloat("_AmbientResponse",.8f);
+            var torch=new[]{new Vector4(.5f,.5f,0,1.5f)};
+            Shader.SetGlobalVectorArray("_Light_PositionArray",new[]{new Vector4(2,.5f,0,1.5f)});RenderSettings.ambientSkyColor=ambient;
+            Environment.SetEnvironmentVariable("KNL_VISUALS","lite");VisualQuality.Refresh();Prepare.Invoke(null,new object[]{Vector3.zero,20f});
+            material.SetColor("_Overlay",new Color(0,0,0,0));Draw.Invoke(null,new object[]{bank,Matrix4x4.identity,Vector3.zero,32f});
+            var middle=(int[])typeof(RenderSystem).GetField("mul12",Private).GetValue(null); // last column, x 3..4
+            Check(middle[0]>middle[3],"a torch mid-tile lights the strip from the middle outwards");
+            material.SetColor("_Overlay",overlay);
+            material.SetFloat("_AmbientResponse",0);
             var block=new MaterialPropertyBlock();var blockOverlay=new Color(.2f,.4f,.8f,.5f);var blockA=new Color(.4f,.7f,.2f,.9f);var blockB=new Color(.7f,.1f,.5f,.8f);
             block.SetFloat("_AmbientResponse",.35f);block.SetColor("_Overlay",blockOverlay);block.SetColor("_RecolorA",blockA);block.SetColor("_RecolorB",blockB);renderer.SetPropertyBlock(block);
             material.SetFloat("DstBlend",1);Case("lite additive property overrides",renderer,data,texture,matrix,true,lights,ambient,.35f,blockOverlay,blockA,blockB,3,directory);

@@ -214,6 +214,11 @@ KNL_API int knl_tex_load_png(const char *path, int *out_w, int *out_h)
     return add_tex(w, h, (uint32_t *)d);
 }
 
+/* The Steam copy's SteamManager quits the game if the Steam library is missing. There is no Steam on the
+ * device, so answer "no restart needed, not initialised" (mono/etc/mono/config maps CSteamworks here). */
+KNL_API int RestartAppIfNecessary(uint32_t app) { (void)app; return 0; }
+KNL_API int Init(void) { return 0; }
+
 KNL_API int knl_tex_create(int w, int h, const uint8_t *rgba)
 {
     uint32_t *px = (uint32_t *)malloc((size_t)w * h * 4);
@@ -410,6 +415,8 @@ static void do_draw(int t, float a, float b, float c, float d, float tx, float t
  * Recolour (flags & 1): texel alpha encodes the key: >= 224 keep, >= 192 -> red * A, >= 128 -> red * B,
  * below 128 discarded. mul is 8.8 fixed point per channel (may exceed 1.0), add is 0..255.
  * flags & 2: additive blend.
+ * flags >> 16 = n > 1: draw only column (flags >> 8 & 255) of n, with mul12 at that column's corners
+ * (unrotated sprites only). Lets a wide sprite take more than four light samples.
  */
 static void do_draw_lit(int t, float a, float b, float c, float d, float tx, float ty,
                         uint32_t tint, const int *mul12, const int *add3,
@@ -452,6 +459,15 @@ static void do_draw_lit(int t, float a, float b, float c, float d, float tx, flo
     int recolor = flags & 1, mode = (flags & 2) ? 1 : 0;
     int aa = b == 0 && c == 0;
     if (aa && !aa_columns(T, ia, ic, tx, &x0, &x1)) return;
+    int n = aa && (flags >> 16) > 1 ? flags >> 16 : 1, seg = (flags >> 8) & 255;
+    int ulo = 0;
+    if (n > 1) {
+        ulo = T->w * seg / n;
+        int uhi = T->w * (seg + 1) / n;
+        while (x0 < x1 && (g_iucol[x0] < ulo || g_iucol[x0] >= uhi)) x0++;
+        while (x1 > x0 && (g_iucol[x1 - 1] < ulo || g_iucol[x1 - 1] >= uhi)) x1--;
+        if (x0 >= x1) return;
+    }
     g_stats_sprites++;
     if (aa && flat && T->idx) {
         Tex *cache = &g_tex[t];
@@ -500,8 +516,8 @@ static void do_draw_lit(int t, float a, float b, float c, float d, float tx, flo
             float lr0 = cm[0] * w0 + cm[6] * w1, lr1 = cm[3] * w0 + cm[9] * w1;
             float lg0 = cm[1] * w0 + cm[7] * w1, lg1 = cm[4] * w0 + cm[10] * w1;
             float lb0 = cm[2] * w0 + cm[8] * w1, lb1 = cm[5] * w0 + cm[11] * w1;
-            float d_u = ia * invw;
-            float u0 = g_ucol[x0] * invw;
+            float d_u = ia * invw * n;
+            float u0 = (g_ucol[x0] - ulo) * invw * n;
             cur_mr = (int)((lr0 + (lr1 - lr0) * u0) * 65536.0f); step_mr = (int)(((lr1 - lr0) * d_u) * 65536.0f);
             cur_mg = (int)((lg0 + (lg1 - lg0) * u0) * 65536.0f); step_mg = (int)(((lg1 - lg0) * d_u) * 65536.0f);
             cur_mb = (int)((lb0 + (lb1 - lb0) * u0) * 65536.0f); step_mb = (int)(((lb1 - lb0) * d_u) * 65536.0f);
