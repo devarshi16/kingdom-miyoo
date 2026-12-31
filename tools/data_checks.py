@@ -26,7 +26,7 @@ def digest(path):
 
 
 # Verified builds of Kingdom: New Lands 1.2.8. Each profile is a complete fingerprint set; a copy must match one exactly.
-PROFILES = ("supported_build.json", "supported_build_steam.json")
+PROFILES = ("supported_build.json", "supported_build_steam.json", "supported_build_steam_windows.json")
 # Windows-only libraries that the Linux depot does not ship; the game does not need them there.
 OPTIONAL_DLLS = {"XInputDotNetPure.dll", "Rewired_Windows_Lib.dll"}
 

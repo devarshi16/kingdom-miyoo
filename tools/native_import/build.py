@@ -115,6 +115,7 @@ def main():
     run([os.sys.executable, ROOT / 'tools/native_import/export_schemas.py', resources / 'unity2017.knlt'])
     shutil.copy2(ROOT / 'tools/supported_build.json', resources / 'supported_build.json')
     shutil.copy2(ROOT / 'tools/supported_build_steam.json', resources / 'supported_build_steam.json')
+    shutil.copy2(ROOT / 'tools/supported_build_steam_windows.json', resources / 'supported_build_steam_windows.json')
     shutil.copytree(ROOT / 'licenses/native-import', resources / 'licenses', dirs_exist_ok=True)
     identity = hashlib.sha256()
     for path in [parser, *production, *sorted(native.glob('*.c')), ROOT / 'tools/native_import/export_schemas.py']:

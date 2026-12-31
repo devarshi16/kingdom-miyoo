@@ -25,7 +25,7 @@ namespace KNL.Import
         internal static readonly string[] OptionalDlls = { "XInputDotNetPure.dll" };
         const string Version = "native-import-1";
         static string source, root, stage, key, profile;
-        static readonly string[] Profiles = { "supported_build.json", "supported_build_steam.json" };
+        static readonly string[] Profiles = { "supported_build.json", "supported_build_steam.json", "supported_build_steam_windows.json" };
         static Action<string, double> status = (text, progress) =>
             Console.Error.WriteLine("STATUS " + progress.ToString("F3", System.Globalization.CultureInfo.InvariantCulture) + " " + text);
         static void Status(string text, double progress)

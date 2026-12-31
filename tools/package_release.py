@@ -17,7 +17,7 @@ RUNTIME += ["mono/lib/mono/4.5/" + n + ".dll" for n in
             ("mscorlib", "System", "System.Core", "System.Xml", "System.Configuration", "Mono.Security")]
 RUNTIME += ["lib/libknlimport.so"]
 RUNTIME += ["importer/" + n for n in ("NativeImporter.exe", "Mono.Cecil.dll", "unity2017.knlt",
-                                   "supported_build.json", "supported_build_steam.json", "build-id.txt", "runtime.json")]
+                                   "supported_build.json", "supported_build_steam.json", "supported_build_steam_windows.json", "build-id.txt", "runtime.json")]
 RUNTIME += ["importer/licenses/" + n for n in ("Mono.Cecil-LICENSE", "Pillow-LICENSE", "UnityPy-LICENSE",
              "libogg-COPYING", "libvorbis-COPYING", "vgmstream-COPYING")]
 PORT_NOTICES = {
@@ -27,17 +27,19 @@ PORT_NOTICES = {
 }
 
 
-# Each variant ships the same runtime and exactly one verified game-build profile.
-VARIANTS = {"epic": "supported_build.json", "steam": "supported_build_steam.json"}
+# Each variant ships the same runtime and only the verified game-build profiles for its store.
+VARIANTS = {"epic": ["supported_build.json"], "steam": ["supported_build_steam.json", "supported_build_steam_windows.json"]}
 
 
 def build_variant(variant, payload, args, version, commit, dirty):
-    profile = VARIANTS[variant]
+    profiles = VARIANTS[variant]
     payload = dict(payload)
-    for name in VARIANTS.values():
-        payload.pop(GAME + "importer/" + name, None)
-    payload[GAME + "importer/supported_build.json"] = (ROOT / "tools" / profile).read_bytes()
-    manifest = {"version": version, "variant": variant, "profile": profile, "source_commit": commit,
+    for names in VARIANTS.values():
+        for name in names:
+            payload.pop(GAME + "importer/" + name, None)
+    for name in profiles:
+        payload[GAME + "importer/" + name] = (ROOT / "tools" / name).read_bytes()
+    manifest = {"version": version, "variant": variant, "profiles": profiles, "source_commit": commit,
                 "source_modified": dirty, "files": {n: hashlib.sha256(b).hexdigest() for n, b in sorted(payload.items())}}
     payload[GAME + "release-manifest.json"] = (json.dumps(manifest, indent=2) + "\n").encode()
     args.out.mkdir(parents=True, exist_ok=True)
