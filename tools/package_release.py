@@ -17,7 +17,7 @@ RUNTIME += ["mono/lib/mono/4.5/" + n + ".dll" for n in
             ("mscorlib", "System", "System.Core", "System.Xml", "System.Configuration", "Mono.Security")]
 RUNTIME += ["lib/libknlimport.so"]
 RUNTIME += ["importer/" + n for n in ("NativeImporter.exe", "Mono.Cecil.dll", "unity2017.knlt",
-                                   "supported_build.json", "build-id.txt", "runtime.json")]
+                                   "supported_build.json", "supported_build_steam.json", "build-id.txt", "runtime.json")]
 RUNTIME += ["importer/licenses/" + n for n in ("Mono.Cecil-LICENSE", "Pillow-LICENSE", "UnityPy-LICENSE",
              "libogg-COPYING", "libvorbis-COPYING", "vgmstream-COPYING")]
 PORT_NOTICES = {
@@ -27,27 +27,21 @@ PORT_NOTICES = {
 }
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--build", type=Path, default=ROOT / "engine/build-miyoo")
-    ap.add_argument("--out", type=Path, default=ROOT / "dist")
-    args = ap.parse_args()
-    version = (ROOT / "VERSION").read_text().strip()
-    payload = {}
-    for name in RUNTIME:
-        payload[GAME + name] = (args.build / GAME / name).read_bytes()
-    shortcut = "Roms/PORTS/Shortcuts/Strategy/Kingdom New Lands.port"
-    payload[shortcut] = (ROOT / "engine/miyoo/Kingdom New Lands.port").read_bytes()
-    for src, dst in PORT_NOTICES.items():
-        payload[GAME + dst] = (ROOT / src).read_bytes()
-    payload[GAME + "COPY_GAME_FILES_HERE.txt"] = b"Copy your complete original Kingdom_Data folder here, beside knl.sh. Launch Kingdom New Lands in Ports; first launch prepares the game files. See README.md.\n"
-    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    dirty = bool(subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT))
-    manifest = {"version": version, "source_commit": commit, "source_modified": dirty,
-                "files": {n: hashlib.sha256(b).hexdigest() for n, b in sorted(payload.items())}}
+# Each variant ships the same runtime and exactly one verified game-build profile.
+VARIANTS = {"epic": "supported_build.json", "steam": "supported_build_steam.json"}
+
+
+def build_variant(variant, payload, args, version, commit, dirty):
+    profile = VARIANTS[variant]
+    payload = dict(payload)
+    for name in VARIANTS.values():
+        payload.pop(GAME + "importer/" + name, None)
+    payload[GAME + "importer/supported_build.json"] = (ROOT / "tools" / profile).read_bytes()
+    manifest = {"version": version, "variant": variant, "profile": profile, "source_commit": commit,
+                "source_modified": dirty, "files": {n: hashlib.sha256(b).hexdigest() for n, b in sorted(payload.items())}}
     payload[GAME + "release-manifest.json"] = (json.dumps(manifest, indent=2) + "\n").encode()
     args.out.mkdir(parents=True, exist_ok=True)
-    destination = args.out / ("KingdomNewLands-MiyooMini-" + version + ".zip")
+    destination = args.out / ("KingdomNewLands-MiyooMini-" + version + "-" + variant + ".zip")
     temporary = destination.with_suffix(".zip.tmp")
     try:
         with zipfile.ZipFile(temporary, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
@@ -67,6 +61,29 @@ def main():
     destination.with_suffix(".zip.sha256").write_text(sha + "  " + destination.name + "\n")
     print("Candidate: " + str(destination))
     print("SHA256: " + sha)
+    return destination
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--build", type=Path, default=ROOT / "engine/build-miyoo")
+    ap.add_argument("--out", type=Path, default=ROOT / "dist")
+    ap.add_argument("--variant", choices=sorted(VARIANTS), action="append",
+                    help="Game-build variant to package (repeat for several). Default: all.")
+    args = ap.parse_args()
+    version = (ROOT / "VERSION").read_text().strip()
+    payload = {}
+    for name in RUNTIME:
+        payload[GAME + name] = (args.build / GAME / name).read_bytes()
+    shortcut = "Roms/PORTS/Shortcuts/Strategy/Kingdom New Lands.port"
+    payload[shortcut] = (ROOT / "engine/miyoo/Kingdom New Lands.port").read_bytes()
+    for src, dst in PORT_NOTICES.items():
+        payload[GAME + dst] = (ROOT / src).read_bytes()
+    payload[GAME + "COPY_GAME_FILES_HERE.txt"] = b"Copy your complete original Kingdom_Data folder here, beside knl.sh. Launch Kingdom New Lands in Ports; first launch prepares the game files. See README.md.\n"
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    dirty = bool(subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT))
+    for variant in args.variant or sorted(VARIANTS):
+        build_variant(variant, payload, args, version, commit, dirty)
     if dirty:
         print("Source tree has uncommitted changes; commit before publishing.")
 

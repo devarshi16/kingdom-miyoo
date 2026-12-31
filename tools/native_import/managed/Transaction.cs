@@ -61,7 +61,7 @@ namespace KNL.Import
                     Digest.FileHash(path) != fields[2]) return false;
             }
             if (!seen.Contains("data/kingdom.knlpack") ||
-                !Importer.GameDlls.All(n => seen.Contains("managed/" + n))) return false;
+                !Importer.GameDlls.Where(n => !Importer.OptionalDlls.Contains(n)).All(n => seen.Contains("managed/" + n))) return false;
             try { PackWriter.Validate(Path.Combine(root, "data", "kingdom.knlpack")); }
             catch (IOException) { return false; }
             return true;

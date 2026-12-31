@@ -110,6 +110,8 @@ def install_candidate(pack_dir, data_dir, out_root, manifest):
         shutil.copy2(pack_dir / "kingdom.knlpack", stage / "data/kingdom.knlpack")
         shutil.copytree(pack_dir / "music", stage / "data/music")
         for name in GAME_DLLS:
+            if not (data_dir / "Managed" / name).is_file():
+                continue  # optional Windows-only library, absent from the Linux depot
             shutil.copy2(data_dir / "Managed" / name, stage / "managed" / name)
             if digest(data_dir / "Managed" / name) != digest(stage / "managed" / name):
                 raise IOError("Copy verification failed: " + name)

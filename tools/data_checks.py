@@ -25,23 +25,34 @@ def digest(path):
     return h.hexdigest()
 
 
+# Verified builds of Kingdom: New Lands 1.2.8. Each profile is a complete fingerprint set; a copy must match one exactly.
+PROFILES = ("supported_build.json", "supported_build_steam.json")
+# Windows-only libraries that the Linux depot does not ship; the game does not need them there.
+OPTIONAL_DLLS = {"XInputDotNetPure.dll", "Rewired_Windows_Lib.dll"}
+
+
+def load_profiles():
+    return [json.loads(Path(__file__).with_name(n).read_text(encoding="utf-8")) for n in PROFILES]
+
+
 def validate_source(data, allow_unsupported=False):
     data = Path(data)
-    required = list(SERIALIZED) + ["Managed/" + n for n in GAME_DLLS]
-    required += ["Managed/UnityEngine.dll", "Managed/Rewired_Core.dll"]
+    required = list(SERIALIZED) + ["Managed/UnityEngine.dll", "Managed/Rewired_Core.dll"]
+    required += ["Managed/" + n for n in GAME_DLLS if n not in OPTIONAL_DLLS]
     missing = [n for n in required if not (data / n).is_file() or not (data / n).stat().st_size]
     if missing:
         raise ValueError("Incomplete Kingdom_Data. Missing/empty files: " + ", ".join(missing))
-    profile = json.loads(Path(__file__).with_name("supported_build.json").read_text(encoding="utf-8"))
-    matched = all((data / n).is_file() and digest(data / n) == sha
-                  for n, sha in profile["fingerprints"].items())
-    if not matched and not allow_unsupported:
-        raise ValueError("This game build has not been verified. The tested profile is " + profile["name"] +
+    matched = next((p for p in load_profiles() if all(
+        (data / n).is_file() and digest(data / n) == sha for n, sha in p["fingerprints"].items())), None)
+    if matched is None and not allow_unsupported:
+        raise ValueError("This game build has not been verified. Supported builds: " +
+                         "; ".join(p["name"] for p in load_profiles()) +
                          ". Use --allow-unsupported only to create an explicitly untested candidate.")
     # Resource streams are hashed too: cached extraction must never mix different source data.
-    source_files = sorted(set(required + [n for n in profile["fingerprints"] if (data / n).is_file()] + [p.name for p in data.iterdir()
-                                         if p.is_file() and p.suffix in (".resource", ".resS")]))
-    return {"profile": profile["name"] if matched else "UNVERIFIED",
+    fingerprint_names = set(n for p in load_profiles() for n in p["fingerprints"])
+    source_files = sorted(set(required + [n for n in fingerprint_names if (data / n).is_file()] +
+                              [p.name for p in data.iterdir() if p.is_file() and p.suffix in (".resource", ".resS")]))
+    return {"profile": matched["name"] if matched else "UNVERIFIED",
             "files": {n: digest(data / n) for n in source_files}}
 
 

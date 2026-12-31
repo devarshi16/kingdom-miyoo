@@ -21,8 +21,11 @@ namespace KNL.Import
             "UnityEngine.Analytics.dll", "XInputDotNetPure.dll", "SonyNP.dll",
             "SonyPS4CommonDialog.dll", "SonyPS4SavedGames.dll"
         };
+        // Windows-only libraries that the Linux depot does not ship.
+        internal static readonly string[] OptionalDlls = { "XInputDotNetPure.dll" };
         const string Version = "native-import-1";
-        static string source, root, stage, key;
+        static string source, root, stage, key, profile;
+        static readonly string[] Profiles = { "supported_build.json", "supported_build_steam.json" };
         static Action<string, double> status = (text, progress) =>
             Console.Error.WriteLine("STATUS " + progress.ToString("F3", System.Globalization.CultureInfo.InvariantCulture) + " " + text);
         static void Status(string text, double progress)
@@ -101,6 +104,25 @@ namespace KNL.Import
                 return BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
             }
         }
+        // Accepts the first installed profile that matches every fingerprint; reports the closest failure otherwise.
+        static string VerifyAnyProfile(string resources, double baseProgress, double span)
+        {
+            Exception last = null;
+            foreach (string name in Profiles)
+            {
+                string candidate = Path.Combine(resources, name);
+                if (!File.Exists(candidate)) continue;
+                try
+                {
+                    string verified = VerifySource(candidate, baseProgress, span);
+                    profile = candidate;
+                    return verified;
+                }
+                catch (InvalidDataException e) { last = e; }
+            }
+            throw new InvalidDataException("Kingdom_Data does not match a supported build. " +
+                (last != null ? last.Message : "Reinstall the complete release ZIP."));
+        }
         static object Header(ObjectRecord record, Node schema)
         {
             return record.File.ReadRecord(record, schema, false);
@@ -135,7 +157,7 @@ namespace KNL.Import
                 if (available == ulong.MaxValue) throw new IOException("Could not check SD-card free space.");
                 if (available < 192UL * 1024 * 1024)
                     throw new IOException("Free at least 192 MB on the SD card, then launch again. Existing game files and saves were preserved.");
-                key = VerifySource(Path.Combine(resources, "supported_build.json"));
+                key = VerifyAnyProfile(resources, 0, .08);
                 stage = Path.Combine(root, ".prepare-v1", key);
                 Directory.CreateDirectory(stage);
                 var entries = new Dictionary<string, string>();
@@ -374,7 +396,7 @@ namespace KNL.Import
                     }
                 }
                 Status("Checking source consistency", .975);
-                if (VerifySource(Path.Combine(resources, "supported_build.json"), .975, .005) !=
+                if (VerifySource(profile, .975, .005) !=
                     key) {
                     throw new InvalidDataException(
                         "Original files changed during preparation. Finish copying them, then retry.");
@@ -389,6 +411,7 @@ namespace KNL.Import
                     File.Copy(runtimeFile, Path.Combine(managed, name), true);
                 }
                 foreach (var n in GameDlls) {
+                    if (!File.Exists(Path.Combine(source, "Managed", n))) continue; // Windows-only, absent on Linux
                     File.Copy(Path.Combine(source, "Managed", n), Path.Combine(managed, n), true);
                 }
                 Transaction.Commit(root, stage, key);
